@@ -13,7 +13,6 @@ func To_1D_Index(x uint64, y uint64) uint64 {
 func PixelToFr(pxl Pixel) Fr_Pixel {
 	return Fr_Pixel{
 		RGB: [3]frontend.Variable{pxl.RGB[0], pxl.RGB[1], pxl.RGB[2]},
-		Loc: Fr_PixelLocation{X: pxl.Loc.X, Y: pxl.Loc.Y},
 	}
 }
 

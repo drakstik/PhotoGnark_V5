@@ -88,16 +88,3 @@ func TestOutOfRangeChannelRejected(t *testing.T) {
 		t.Fatal("circuit accepted a pixel channel > 255 (packing collision)")
 	}
 }
-
-// Swapping two pixels' locations must be rejected.
-func TestWrongLocationRejected(t *testing.T) {
-	img := newImg(t, "random")
-	digest := ImageHash(img)
-
-	fake := ImageToFr(img)
-	fake.Pxls[0].Loc, fake.Pxls[1].Loc = fake.Pxls[1].Loc, fake.Pxls[0].Loc
-
-	if err := solve(fake, digest); err == nil {
-		t.Fatal("circuit accepted pixels with swapped locations")
-	}
-}

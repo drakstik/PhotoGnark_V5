@@ -17,7 +17,7 @@ const ContrastBudget uint64 = 3
 /* A pixel object */
 type Pixel struct {
 	RGB [3]uint8      // Array representation
-	Loc PixelLocation // Pixel's 2D location
+	Loc PixelLocation // Pixel's 2D location. Convenience only: NOT hashed or proven; the authenticated location is the pixel's index in Pxls (i = y*N + x)
 }
 
 /* The (x,y) location of a pixel */

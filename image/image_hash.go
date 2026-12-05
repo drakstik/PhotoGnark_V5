@@ -26,8 +26,8 @@ In-circuit, every RGB channel is range-checked to 8 bits. Without that check,
 a prover could use e.g. (G-1, B+256) instead of (G, B) and get the same packed
 value, i.e. a different "image" with the same hash.
 
-Pixel locations are not hashed: they are fixed by the pixel's index, and the
-circuit asserts Loc == (i % N, i / N) for every pixel.
+Pixel locations are not hashed: a pixel's location is its index in Pxls
+(i = y*N + x), the same in and out of the circuit.
 ----------------------------------------------------------------------------------------------------- */
 
 const PxlPerElem uint64 = 10                                 // pixels per field element
@@ -36,18 +36,11 @@ const NbHashElems uint64 = NbPxlElems + 2*P                  // total field elem
 
 /* ----------------------------------------- Out-of-circuit ------------------------------------------ */
 
-// Returns the image as the fixed-length list of field elements, on the BN254 scalar field, called Fr in Gnark.
-// These elements later get hashed by MiMC, into a single hash digest. This is an encoding function, not an encryption function.
-// []fr.Element is fully reversible and not secret.
-// The hash digest is non-reversible unless you have the original image; it's used for comparison.
-// The signature is public and is a signed version of the hash digest.
-// Anyone with a public key can check that a packed image ([]Fr.Element) they have is the one signed by a secure camera's public key.
+// Returns the image as the fixed-length list of field elements that gets hashed.
 func PackImage(img Image) []fr.Element {
-	// elems is a list of field elements ([]fr.Elements), not one element.
 	elems := make([]fr.Element, 0, NbHashElems)
 
-	// PackImage returns NbHashElems field elements, and
-	// MiMC turns that whole list into one field element, the digest.
+	// Pixels
 	for e := uint64(0); e < NbPxlElems; e++ {
 		acc := new(big.Int)
 		for j := uint64(0); j < PxlPerElem; j++ {
@@ -75,38 +68,26 @@ func PackImage(img Image) []fr.Element {
 	return elems
 }
 
-// Returns the MiMC digest of an Image (32 bytes, big-endian field element),
-// after packing the image into an []fr.Element.
-// This is Gnark's out-of-circuit hash function,
-// which has an in-circuit equivalent MiMC function which gives the same value in-circuit,
-// allowing for in-circuit and out-of-circuit comparison.
+// Returns the MiMC digest of an Image (32 bytes, big-endian field element).
 func ImageHash(img Image) []byte {
 	h := out_mimc.NewMiMC()
 	for _, fe := range PackImage(img) {
 		b := fe.Marshal() // canonical 32-byte encoding, always < modulus
 		h.Write(b)
 	}
-	return h.Sum(nil) // return the digest
+	return h.Sum(nil)
 }
 
 /* ------------------------------------------- In-circuit -------------------------------------------- */
 
-// Asserts that an Fr_Image is well formed:
-//   - every RGB channel is in [0, 255]
-//   - every pixel's location matches its index
+// Asserts that an Fr_Image is well formed: every RGB channel is in [0, 255].
 func Fr_AssertWellFormed(api frontend.API, img Fr_Image) {
 	rc := rangecheck.New(api)
 	for i := uint64(0); i < N2; i++ {
 		px := img.Pxls[i]
-		// Each RGB value must be 8-bytes [0-255]
 		for c := 0; c < 3; c++ {
 			rc.Check(px.RGB[c], 8)
 		}
-		// Assert that the pixel's packed location is
-		// matched with the pixel-location field element.
-		// i.e. making sure the 1D pixel location == 2D pixel location
-		api.AssertIsEqual(px.Loc.X, i%N)
-		api.AssertIsEqual(px.Loc.Y, i/N)
 	}
 }
 
@@ -148,5 +129,5 @@ func Fr_ImageHash(api frontend.API, img Fr_Image) frontend.Variable {
 		panic(err) // only fails for unsupported curves; BN254 is supported
 	}
 	h.Write(Fr_PackImage(api, img)...)
-	return h.Sum() // The digest as a frontend.Variable, to be compared
+	return h.Sum()
 }
