@@ -1,7 +1,7 @@
 package image
 
 /* Constants */
-const N uint64 = 5
+const N uint64 = 16
 const N2 uint64 = N * N // Total number of pixels in an image is N*N
 const P uint64 = 10
 
