@@ -20,6 +20,12 @@ func TakePhoto_Example() (photoproof.Photograph, error) {
 		return photoproof.Photograph{}, err
 	}
 
+	if err := photo.Verify(); err != nil {
+		fmt.Println("********Original photo FAILED verification: " + err.Error())
+	} else {
+		fmt.Println("********Original photo verified********")
+	}
+
 	return photo, err
 }
 
@@ -27,5 +33,15 @@ func EditPhoto_Example(photo photoproof.Photograph, tr photoproof.Transformation
 
 	editor := photoproof.NewUser()
 
-	editor.Edit(photo, tr, params)
+	edited, err := editor.Edit(photo, tr, params)
+	if err != nil {
+		fmt.Println("Error while editing\n" + err.Error())
+		return
+	}
+
+	if err := edited.Verify(); err != nil {
+		fmt.Println("********Edited photo FAILED verification: " + err.Error())
+	} else {
+		fmt.Println("********Edited photo verified********")
+	}
 }

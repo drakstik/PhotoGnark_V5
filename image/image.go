@@ -1,9 +1,18 @@
 package image
 
 /* Constants */
-const N uint64 = 16
+const N uint64 = 5
 const N2 uint64 = N * N // Total number of pixels in an image is N*N
-const P uint64 = 10
+const P uint64 = 10     // Number of provenance slots
+
+/* Transformation IDs. Provenance[id] holds the budget of transformation id. */
+const (
+	TrIdentity uint64 = 0 // no budget needed: identity changes nothing
+	TrContrast uint64 = 1 // contrast/brightness adjustment
+)
+
+// Number of contrast adjustments a camera allows on a new image
+const ContrastBudget uint64 = 3
 
 /* A pixel object */
 type Pixel struct {

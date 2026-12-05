@@ -1,112 +1,82 @@
 package photoproof
 
 import (
-	"fmt"
+	"errors"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/frontend"
-	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/consensys/gnark/std/signature/eddsa"
+	"github.com/drakstik/PhotoGnark_ACDF/image"
 )
 
-//	to test
-//
-// Case 1: Original image
-// Case 2: Potentially edited image
-func (user User) Prove(photo_in Photograph, photo_out Photograph, tr Transformation, params Parameters) (groth16.Proof, error) {
+// Builds the full circuit assignment (public + secret) for:
+// original --tr(params)--> img_out
+func Assignment(original image.Image, original_sig []byte, admin_pk_bytes []byte,
+	img_out image.Image, tr Transformation, params Parameters) (PhotoGnark, error) {
 
-	// Assign the output signature to its eddsa equivilant
-	var eddsa_sig_out eddsa.Signature
-	eddsa_sig_out.Assign(1, photo_out.Proof.Signature)
+	var sig eddsa.Signature
+	sig.Assign(1, original_sig)
 
-	/* Case 1: Function was called by camera */
-	if photo_in.Proof.PCD_Proof == nil {
+	var pk eddsa.PublicKey
+	pk.Assign(1, admin_pk_bytes)
 
-		og_proof, err := ProveOriginal(photo_in, eddsa_sig_out) // Initial pcd_proof
-		if err != nil {
-			fmt.Println("Error in ProveOriginal(), Prove()\n" + err.Error())
-			return nil, err
-		}
-		fmt.Println("********Proving Originality was successful...********")
-		return og_proof, err
+	// Unselected transformations get flag 0 and harmless parameters
+	// (every Check runs, so its helper values must still be valid).
+	circuit := PhotoGnark{
+		Digest_out: image.ImageHash(img_out),
+		AdminPK:    pk,
+		Img_in:     image.ImageToFr(original),
+		Img_out:    image.ImageToFr(img_out),
+		Sig_in:     sig,
+		Identity:   Fr_Identity_Tr{Flag: 0},
+		Contrast:   Fr_Contrast_Tr{Flag: 0, Alpha: AlphaOne, BetaShift: BetaMax}, // α = 1, β = 0
 	}
 
-	var eddsa_pk_out eddsa.PublicKey
-	eddsa_pk_out.Assign(1, user.PublicKey.Bytes())
-
-	/* Case 2: Else create a proof for the transformation */
-	circuit := PhotoGnark{}
-
+	// Set the flag (and parameters) of the applied transformation
 	switch tr.GetName() {
 	case "identity":
-		circuit = PhotoGnark{
-			Z_in:          photo_in.Z.ToFr(),
-			Z_out:         photo_out.Z.ToFr(),
-			PublicKey_out: eddsa_pk_out,
-			Signature_out: eddsa_sig_out,
-			Originality:   0, // Case 2: NOT original image
+		circuit.Identity.Flag = 1
 
-			Parameters: params.ParamsToFr(),
-			Identity: Fr_Identity_Tr{
-				Flag: 1,
-			},
+	case "contrast":
+		p, ok := params.(Contrast_Tr_Params)
+		if !ok {
+			return PhotoGnark{}, errors.New("contrast: wrong parameter type")
 		}
+		if err := p.Validate(); err != nil {
+			return PhotoGnark{}, err
+		}
+		circuit.Contrast = Fr_Contrast_Tr{
+			Flag:      1,
+			Alpha:     p.Alpha,
+			BetaShift: int(p.Beta) + BetaMax,
+		}
+
 	default:
-		fmt.Println("Transformation name is unknown")
+		return PhotoGnark{}, errors.New("unknown transformation: " + tr.GetName())
 	}
 
-	// Create the secret witness from the circuit
-	secret_witness_out, err := frontend.NewWitness(&circuit, ecc.BN254.ScalarField())
-	if err != nil {
-		return nil, err
-	}
-
-	// Set the security parameter and compile a constraint system (aka compliance_predicate)
-	compliance_predicate, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &circuit)
-	if err != nil {
-		return nil, err
-	}
-
-	// Create proof_out that the secret witness adheres to the compliance predicate, using the given proving key
-	proof_out, err := groth16.Prove(compliance_predicate, photo_in.ProvingKeys.ProvingKey, secret_witness_out)
-	if err != nil {
-		return nil, err
-	}
-
-	return proof_out, nil
+	return circuit, nil
 }
 
-// Case 1: This is an original photo.
-func ProveOriginal(photo_in Photograph, signature eddsa.Signature) (groth16.Proof, error) {
-	// Construct a compliance predicate with Originality being set to true (or 1).
-	circuit := PhotoGnark{
-		Z_in:          photo_in.Z.ToFr(),
-		Z_out:         photo_in.Z.ToFr(),
-		PublicKey_out: photo_in.Z.ToFr().Original_PublicKey,
-		Signature_out: signature,
-		Originality:   1, // Original image
-		Parameters:    Fr_Identity_Tr_Params{},
-		Identity:      Fr_Identity_Tr{Flag: 1},
+// Proves that img_out = tr(original, params), where original is signed by the camera.
+// Uses the circuit compiled once by the Generator (pk.CCS).
+func Prove(pk ProverKeys, original image.Image, original_sig []byte,
+	img_out image.Image, tr Transformation, params Parameters) (groth16.Proof, error) {
+
+	if pk.CCS == nil {
+		return nil, errors.New("prover keys have no compiled circuit (CCS)")
 	}
 
-	// Create the secret witness from the circuit (runs Define())
-	secret_witness_out, err := frontend.NewWitness(&circuit, ecc.BN254.ScalarField())
+	assignment, err := Assignment(original, original_sig, pk.Original_PublicKey.Bytes(), img_out, tr, params)
 	if err != nil {
 		return nil, err
 	}
 
-	// Set the security parameter and compile a constraint system (aka compliance_predicate) (runs Define())
-	compliance_predicate, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &circuit)
+	witness, err := frontend.NewWitness(&assignment, ecc.BN254.ScalarField())
 	if err != nil {
 		return nil, err
 	}
 
-	// Create pcd_proof_original that the secret witness adheres to the compliance predicate, using the given proving key (runs Define())
-	pcd_proof_original, err := groth16.Prove(compliance_predicate, photo_in.ProvingKeys.ProvingKey, secret_witness_out)
-	if err != nil {
-		return nil, err
-	}
-
-	return pcd_proof_original, err
+	return groth16.Prove(pk.CCS, pk.ProvingKey, witness)
 }

@@ -41,7 +41,7 @@ func Generator(circuit *photoproof.PhotoGnark) (photoproof.ProverKeys, photoproo
 
 	fmt.Println("********[Camera] Generator was successful!********")
 
-	return photoproof.ProverKeys{ProvingKey: provingKey, Original_PublicKey: user.PublicKey},
+	return photoproof.ProverKeys{CCS: compliance_predicate_id, ProvingKey: provingKey, Original_PublicKey: user.PublicKey},
 		photoproof.VerifierKeys{VerifyingKey: verifyingKey, Original_PublicKey: user.PublicKey},
 		user
 }

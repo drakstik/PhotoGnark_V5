@@ -1,10 +1,9 @@
 package camera
 
-// Benchmark for PhotoGnark, mirroring the columns of PhotoProof's Table II:
-// constraints, generator time, prover time, verifier time, key sizes, proof size.
+// Benchmark mirroring PhotoProof's Table II:
+// constraints, setup, prove, verify times, key sizes, proof size.
 //
-// Place at: camera/bench_test.go
-// Run:      go test ./camera -run TestBenchmarkPhotoGnark -v -count=1
+// Run: go test ./camera -run TestBenchmarkPhotoGnark -v -count=1
 
 import (
 	"io"
@@ -15,12 +14,10 @@ import (
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
-	"github.com/consensys/gnark/std/signature/eddsa"
 	"github.com/drakstik/PhotoGnark_ACDF/image"
 	"github.com/drakstik/PhotoGnark_ACDF/photoproof"
 )
 
-// Serialized size in bytes of a key or proof.
 func size(t *testing.T, w io.WriterTo) int64 {
 	n, err := w.WriteTo(io.Discard)
 	if err != nil {
@@ -32,7 +29,6 @@ func size(t *testing.T, w io.WriterTo) int64 {
 func TestBenchmarkPhotoGnark(t *testing.T) {
 	field := ecc.BN254.ScalarField()
 
-	// 1. Compile the compliance predicate
 	start := time.Now()
 	ccs, err := frontend.Compile(field, r1cs.NewBuilder, &photoproof.PhotoGnark{})
 	if err != nil {
@@ -40,7 +36,6 @@ func TestBenchmarkPhotoGnark(t *testing.T) {
 	}
 	tCompile := time.Since(start)
 
-	// 2. Generator (Groth16 setup)
 	start = time.Now()
 	pk, vk, err := groth16.Setup(ccs)
 	if err != nil {
@@ -51,47 +46,36 @@ func TestBenchmarkPhotoGnark(t *testing.T) {
 	admin := photoproof.NewUser()
 	cam := Camera{
 		Admin:        admin,
-		ProvingKey:   photoproof.ProverKeys{ProvingKey: pk, Original_PublicKey: admin.PublicKey},
+		ProvingKey:   photoproof.ProverKeys{CCS: ccs, ProvingKey: pk, Original_PublicKey: admin.PublicKey},
 		VerifyingKey: photoproof.VerifierKeys{VerifyingKey: vk, Original_PublicKey: admin.PublicKey},
 	}
 
-	// 3. Prover (original photo). Note: Prove() recompiles the circuit internally,
-	//    so this time includes one extra compile (~tCompile).
+	// Prove originality (identity)
 	start = time.Now()
 	photo, err := cam.TakePhotograph("random")
 	if err != nil {
 		t.Fatal("prove: ", err)
 	}
-	tProve := time.Since(start)
+	tProveId := time.Since(start)
 
-	// 4. Verifier: rebuild the public witness the same way ProveOriginal() does
-	var sig eddsa.Signature
-	sig.Assign(1, photo.Proof.Signature)
-	z := photo.Z.ToFr()
-	assignment := photoproof.PhotoGnark{
-		Z_in:          z,
-		Z_out:         z,
-		PublicKey_out: z.Original_PublicKey,
-		Signature_out: sig,
-		Originality:   1,
-		Parameters:    photoproof.Fr_Identity_Tr_Params{},
-		Identity:      photoproof.Fr_Identity_Tr{Flag: 1},
-	}
-	pub, err := frontend.NewWitness(&assignment, field, frontend.PublicOnly())
+	// Prove a contrast edit
+	start = time.Now()
+	edited, err := photoproof.NewUser().Edit(photo, photoproof.Contrast_Tr{}, photoproof.Contrast_Tr_Params{Alpha: 320, Beta: -10})
 	if err != nil {
-		t.Fatal("public witness: ", err)
+		t.Fatal("prove contrast: ", err)
 	}
+	tProveCt := time.Since(start)
 
 	start = time.Now()
-	if err := groth16.Verify(photo.Proof.PCD_Proof, vk, pub); err != nil {
+	if err := edited.Verify(); err != nil {
 		t.Fatal("verify: ", err)
 	}
 	tVerify := time.Since(start)
 
 	t.Logf("N=%d  constraints=%d  public=%d  secret=%d",
 		image.N, ccs.GetNbConstraints(), ccs.GetNbPublicVariables(), ccs.GetNbSecretVariables())
-	t.Logf("compile=%v  setup=%v  prove=%v (incl. recompile)  verify=%v",
-		tCompile, tSetup, tProve, tVerify)
+	t.Logf("compile=%v  setup=%v  prove(identity)=%v  prove(contrast)=%v  verify=%v (incl. image hash)",
+		tCompile, tSetup, tProveId, tProveCt, tVerify)
 	t.Logf("pk=%.2f MB  vk=%d B  proof=%d B",
-		float64(size(t, pk))/1e6, size(t, vk), size(t, photo.Proof.PCD_Proof))
+		float64(size(t, pk))/1e6, size(t, vk), size(t, edited.PCD_Proof))
 }

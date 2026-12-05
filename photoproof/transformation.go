@@ -5,33 +5,42 @@ import (
 	"github.com/drakstik/PhotoGnark_ACDF/image"
 )
 
-// Interface for parameters of a transformation
+// Parameters of a transformation (e.g. contrast's alpha and beta).
 type Parameters interface {
 	GetName() string
-	ParamsToFr() Fr_Parameters
 }
 
-// Interface for a transformation
+// Out-of-circuit transformation: what an editor runs.
 type Transformation interface {
 	GetName() string
-	Apply(img image.Image, params *Parameters) image.Image
-	ToFr() Fr_Transformation
+	// Returns the transformed image, including its updated provenance.
+	Apply(img image.Image, params Parameters) (image.Image, error)
 }
 
 /*--------------------------------------Gnark-Friendly Transformations---------------------------------*/
 
-// [Gnark-friendly] Interface for parameters of a transformation
-type Fr_Parameters interface {
-	GetParamsId(api frontend.API) frontend.Variable
+// In-circuit transformation: what the circuit checks.
+type Fr_Transformation interface {
+	// 1 if this transformation is the one applied, else 0
+	GetFlag() frontend.Variable
+
+	// Returns 1 if out is a valid result of this transformation on in, else 0.
+	//
+	// Check runs for every proof, even when its flag is 0. So it may only
+	// ASSERT things an honest prover can always satisfy whatever the images are
+	// (e.g. range checks on its own parameters and helper values).
+	// Whether out matches in must be RETURNED as 0/1, never asserted.
+	//
+	// hIn and hOut are the already-computed ImageHash of in and out.
+	Check(api frontend.API, in, out *image.Fr_Image, hIn, hOut frontend.Variable) frontend.Variable
 }
 
-// [Gnark-friendly] Interface for a transformation
-type Fr_Transformation interface {
-	GetName() frontend.Variable // Name of the transformation
-
-	// In-circuit application of a transformation
-	Apply(api frontend.API, circuit *PhotoGnark) frontend.Variable
-
-	// Returns 1 if transformation is allowed to occur
-	GetFlag() frontend.Variable
+// Returns 1 if every bit in bits is 1, else 0.
+// Sums the bits and compares to the count: one IsZero instead of a long product chain.
+func allOnes(api frontend.API, bits []frontend.Variable) frontend.Variable {
+	var sum frontend.Variable = 0
+	for _, b := range bits {
+		sum = api.Add(sum, b)
+	}
+	return api.IsZero(api.Sub(sum, len(bits)))
 }

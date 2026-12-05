@@ -69,17 +69,9 @@ func NewImage(flag string) (Image, error) {
 	}
 
 	// Set Provenance field
-	newImage.Provenance = [P]Provenance{
-		{
-			Tr_Name:  0, // "identity" == 0
-			Tr_Bound: 1,
-		},
-		// TODO add other permissible provenances
-		// Provenance{
-		//	    Tr_Name: "increase total contrast"
-		//		Tr_Bound: 10
-		// }
-	}
+	// Provenance[id] is the budget of transformation id; unused slots stay {0, 0}.
+	newImage.Provenance[TrIdentity] = Provenance{Tr_Name: TrIdentity, Tr_Bound: 0}
+	newImage.Provenance[TrContrast] = Provenance{Tr_Name: TrContrast, Tr_Bound: ContrastBudget}
 
 	return newImage, nil
 }

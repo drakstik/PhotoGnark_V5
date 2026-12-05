@@ -6,113 +6,88 @@ import (
 	"github.com/drakstik/PhotoGnark_ACDF/image"
 )
 
+/*
+PhotoGnark compliance predicate (single-hop, before recursion).
+
+Statement proven:
+
+	"I know an image Img_in signed by the camera (AdminPK), and an image Img_out
+	 with ImageHash(Img_out) = Digest_out, such that Img_out is the result of
+	 exactly one permissible transformation applied to Img_in."
+
+Public inputs (what the verifier supplies):
+  - Digest_out: ImageHash of the image the verifier is looking at.
+    The verifier computes it itself, outside the circuit.
+  - AdminPK:    the camera's public key (part of the verifying keys).
+
+Everything else is secret: both images' pixels, the camera signature,
+and which transformation was applied.
+
+Each image is hashed exactly once.
+*/
 type PhotoGnark struct {
-	Z_in          image.Fr_Z        `gnark:",secret"`
-	Z_out         image.Fr_Z        `gnark:",public"`
-	PublicKey_out eddsa.PublicKey   `gnark:",public"`
-	Signature_out eddsa.Signature   `gnark:",secret"`
-	Originality   frontend.Variable `gnark:",secret"`
+	// Public
+	Digest_out frontend.Variable `gnark:",public"`
+	AdminPK    eddsa.PublicKey   `gnark:",public"`
 
-	// TODO add all transformation fields and define them & their params
-	// You may add all existing transformation,
-	// but their bounds will be controlled by the image's Provenance bounds.
-	// For example, blocking cropping can be done with a bound of 0% of the image size .
-	Parameters Fr_Parameters `gnark:",secret"`
+	// Secret
+	Img_in  image.Fr_Image  `gnark:",secret"`
+	Img_out image.Fr_Image  `gnark:",secret"`
+	Sig_in  eddsa.Signature `gnark:",secret"` // camera signature over ImageHash(Img_in)
 
-	/*List of permissible transformations*/
+	/* Permissible transformations. Exactly one must have Flag = 1. */
 	Identity Fr_Identity_Tr `gnark:",secret"`
+	Contrast Fr_Contrast_Tr `gnark:",secret"`
 }
 
 func (circuit *PhotoGnark) Define(api frontend.API) error {
+	// 1. Hash each image once
+	hIn := image.Fr_ImageHash(api, circuit.Img_in)
+	hOut := image.Fr_ImageHash(api, circuit.Img_out)
 
-	ok := api.Select(
-		circuit.Originality,                     // 1 if this is an original image
-		Verify_Original_Signature(api, circuit), // Case 1
-		Check_Transformation(api, circuit),      // Case 2
-	)
+	// 2. The output image is the one the verifier is looking at
+	api.AssertIsEqual(hOut, circuit.Digest_out)
 
-	// Assert that VerifySignature or CheckTransformation returns 1
-	api.AssertIsEqual(ok, 1)
+	// 3. The input image was signed by the camera
+	Verify_Signature(api, hIn, circuit.Sig_in, circuit.AdminPK)
+
+	// 4. Img_in -> Img_out is exactly one permissible transformation
+	Check_Transformation(api, circuit, hIn, hOut)
 
 	return nil
 }
 
-/*-------------------------------------------Functions used in Define()------------------------------------------*/
-
-// Case 1: Z_in is an original image. Verify Z_in's original hash, signature and public key.
-// Only requires Z_in, no need for Z_out.
-func Verify_Original_Signature(api frontend.API, circuit *PhotoGnark) frontend.Variable {
-
-	// Section V-F: the original hash matches the image
-	digest := image.Fr_ImageHash(api, circuit.Z_in.Img) // Calculate hash in secret
-	api.AssertIsEqual(circuit.Z_in.Original_Hash, digest)
-
-	// verify the original hash against the original signature, using the Admin's public key
-	Verify_Signature(api, circuit.Z_in.Original_Hash, circuit.Z_in.Original_Signature, circuit.Z_in.Original_PublicKey)
-
-	return 1
+// List of all permissible transformations in the circuit.
+// Add new transformations here (and as fields of PhotoGnark).
+func (circuit *PhotoGnark) transformations() []Fr_Transformation {
+	return []Fr_Transformation{
+		circuit.Identity,
+		circuit.Contrast,
+	}
 }
 
-func Check_Transformation(api frontend.API, circuit *PhotoGnark) frontend.Variable {
+// Asserts that exactly one transformation is selected, and that it holds.
+//
+// Each Check() returns 0/1 and must NOT assert, because every Check() runs
+// for every proof (circuits have no if/else). Only the selected
+// transformation's result counts:
+//
+//	sum(flag_i)          == 1   exactly one transformation selected
+//	sum(flag_i * ok_i)   == 1   and it holds
+func Check_Transformation(api frontend.API, circuit *PhotoGnark, hIn, hOut frontend.Variable) {
+	var nbFlags frontend.Variable = 0
+	var nbOk frontend.Variable = 0
 
-	/*
-		PhotoProof paper, Pg. 262,
-		The goal of including the public key in the message is for
-		allowing the final verifier, which knows the public key that
-		appears in the system’s verifying key (the Admin's public key),
-		to be convinced that the same public key was used for the signature
-		verification of the original image.
-	*/
+	for _, tr := range circuit.transformations() {
+		flag := tr.GetFlag()
+		api.AssertIsBoolean(flag)
 
-	// Requirement: Original Public Key must be shared with all participants
-	// 				and asserted to be passed down from Z_in (secret) to Z_out (public).
-	api.AssertIsEqual(circuit.Z_in.Original_PublicKey.A.X, circuit.Z_out.Original_PublicKey.A.X)
-	api.AssertIsEqual(circuit.Z_in.Original_PublicKey.A.Y, circuit.Z_out.Original_PublicKey.A.Y)
+		ok := tr.Check(api, &circuit.Img_in, &circuit.Img_out, hIn, hOut)
 
-	/*
-		PhotoProof paper, Section V-F,
-		the original hash is passed from input to output without modification
-	*/
+		nbFlags = api.Add(nbFlags, flag)
+		nbOk = api.Add(nbOk, api.Mul(flag, ok))
+	}
 
-	// Requirement: Assert Z_in (secret) and Z_out (public) have equal Original hash
-	api.AssertIsEqual(circuit.Z_in.Original_Hash, circuit.Z_out.Original_Hash)
-
-	// Verify the output signature is valid. This is useful for the verifier to recognize that
-	// the prover's Z_out image is the same as the known Z_out, and signature can be kept secret.
-	digest := image.Fr_ImageHash(api, circuit.Z_out.Img)
-	Verify_Signature(api, digest, circuit.Signature_out, circuit.PublicKey_out)
-
-	// TODO: ensure that the  permissible transformations are applied
-
-	/* Identity Transformation checks that the images are equal to the signature. */
-	result := api.Select(
-		circuit.Identity.Flag,
-		circuit.Identity.Apply(api, circuit),
-		frontend.Variable(0),
-	)
-
-	// Example of how to apply a new transformation
-	/*
-		result = api.Select(
-					result, // If other transformation has already occured, do not apply any other transformation
-					1,
-					api.Select(
-						circuit.tr.Flag,
-						circuit.tr.Apply(api, circuit),
-						0),
-					)
-	*/
-
-	/*
-		This ensures that at least one transformation is required to create a proof,
-		including proof of originality.
-
-		result == 1, then at least one transformation's flag is 1 and applying tr is successful
-		result == 0, no transformation was applied
-
-		*NOTE: tr.Apply must always return 1 and assert some relationship between Z_in and Z_out.
-	*/
-	api.AssertIsEqual(1, result)
-
-	return 1
+	api.AssertIsEqual(nbFlags, 1)
+	api.AssertIsEqual(nbOk, 1)
 }

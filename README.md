@@ -13,6 +13,8 @@ To best understand PhotoGnark, we must understand a few terms that are specific 
 - The `gnark-crypto` package vs `gnark` package
 - `fr.Element` vs `frontend.Variable`
 - BN254 scalar field and its elements
+- What is a *Witness*?
+- What is a *Proof* and how do we verify it?
 
 We will then go through examples of how these terms are used in the code, to further cement our understanding of these terms.
 
@@ -29,7 +31,7 @@ But this definition is confusing and we won't spend too much time on it.
 Here's all you need to know about the BN254 scalar field in Gnark:
 - A scalar field is a function that assigns a single number (a scalar) to every point in a region of space. Unlike a vector field, it does NOT give each point a direction, only a magnitude.
 - Every "field" in Gnark is called `Fr`, and BN254 is one of many fields. It's called BN254 scalar field because all arithmetic functions applied on that field wraps module r = 254-bit prime (a very big prime number).
-- In Gnark, the values on the BN254 scalar field are abastracted as `frontend.Variable` inside circuits ("circuits" are Gnark's word for arithmetic assertion functions compiled on the BN254 field). 
+- In Gnark, the elements/values/variables on the BN254 scalar field are abastracted as `frontend.Variable` inside circuits ("circuits" are Gnark's word for arithmetic assertion functions compiled on the BN254 field).
 - In Gnark-Crypto, the values on the BN254 scalar field handles arythmentics outside circuits with concrete Go types called `fr.Element`.
 - Because gnark separates circuit compilation from witness evaluation, the two environments use distinct packages (`gnark` vs `gnark-crypto`) and APIs (`frontend.Variable` vs `fr.Element`). The gnark-crypto's fr.Element is a concrete 254-bit Montgomery integer and can be read by anyone, while gnark's frontend.Variable can be a secret or a public in-circuit variable.
 

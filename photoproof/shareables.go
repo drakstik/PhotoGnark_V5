@@ -3,17 +3,13 @@ package photoproof
 import (
 	"github.com/consensys/gnark-crypto/signature"
 	"github.com/consensys/gnark/backend/groth16"
+	"github.com/consensys/gnark/constraint"
 	"github.com/drakstik/PhotoGnark_ACDF/image"
 )
 
-// Shareable proof
-type Proof struct {
-	PCD_Proof groth16.Proof
-	Signature []byte
-}
-
 // Prover keys from the Admin
 type ProverKeys struct {
+	CCS                constraint.ConstraintSystem // compiled circuit, made once by the Generator
 	ProvingKey         groth16.ProvingKey
 	Original_PublicKey signature.PublicKey
 }
@@ -24,10 +20,18 @@ type VerifierKeys struct {
 	Original_PublicKey signature.PublicKey
 }
 
-// This is what is shared from node to node.
+// A photograph passed from node to node.
 type Photograph struct {
-	Z             image.Z
-	Proof         Proof
-	ProvingKeys   ProverKeys
+	/* Shared with viewers: enough to verify */
+	Img           image.Image   // the image being shown
+	PCD_Proof     groth16.Proof // proof that Img is authentic
 	VerifyingKeys VerifierKeys
+
+	/* Prover-only: needed to create a new proof, never needed to verify.
+	   Until recursion is added, every proof starts from the signed original,
+	   so an editor needs the original image and its camera signature.
+	   With recursion, these fields go away and the previous proof is used instead. */
+	ProvingKeys        ProverKeys
+	Original           image.Image
+	Original_Signature []byte
 }
