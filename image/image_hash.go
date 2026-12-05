@@ -7,66 +7,131 @@ import (
 	out_mimc "github.com/consensys/gnark-crypto/ecc/bn254/fr/mimc"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/hash/mimc"
+	"github.com/consensys/gnark/std/rangecheck"
 )
 
-/* ----------------------------------------Hashing Utility Functions---------------------------------------- */
+/* --------------------------------------------- Packing ----------------------------------------------
 
-// Returns big.Int representation of an Image
-// Pack each pixel RGB values into a single big.Int
-func ImageToBigInt(img Image) *big.Int {
-	// Step 1: Pack pixels into []uint32
-	packed := make([]uint32, len(img.Pxls))
-	for i, px := range img.Pxls {
-		packed[i] = uint32(px.RGB[0])<<16 | uint32(px.RGB[1])<<8 | uint32(px.RGB[2])
+An image is hashed as a fixed-length sequence of BN254 field elements:
+
+	[ packed pixels (NbPxlElems elements) | provenance (2*P elements) ]
+
+Pixels: each pixel is 24 bits (R<<16 | G<<8 | B). PxlPerElem = 10 pixels fit in
+240 bits, below the ~254-bit field modulus, so packing never wraps around.
+Inside a packed element, pixel j sits at bit offset 24*j.
+
+Provenance: Tr_Name and Tr_Bound each get their own field element.
+
+In-circuit, every RGB channel is range-checked to 8 bits. Without that check,
+a prover could use e.g. (G-1, B+256) instead of (G, B) and get the same packed
+value, i.e. a different "image" with the same hash.
+
+Pixel locations are not hashed: they are fixed by the pixel's index, and the
+circuit asserts Loc == (i % N, i / N) for every pixel.
+----------------------------------------------------------------------------------------------------- */
+
+const PxlPerElem uint64 = 10                                 // pixels per field element
+const NbPxlElems uint64 = (N2 + PxlPerElem - 1) / PxlPerElem // field elements holding pixels
+const NbHashElems uint64 = NbPxlElems + 2*P                  // total field elements hashed
+
+/* ----------------------------------------- Out-of-circuit ------------------------------------------ */
+
+// Returns the image as the fixed-length list of field elements that gets hashed.
+func PackImage(img Image) []fr.Element {
+	elems := make([]fr.Element, 0, NbHashElems)
+
+	// Pixels
+	for e := uint64(0); e < NbPxlElems; e++ {
+		acc := new(big.Int)
+		for j := uint64(0); j < PxlPerElem; j++ {
+			i := e*PxlPerElem + j
+			if i >= N2 {
+				break
+			}
+			rgb := img.Pxls[i].RGB
+			px := uint64(rgb[0])<<16 | uint64(rgb[1])<<8 | uint64(rgb[2])
+			acc.Or(acc, new(big.Int).Lsh(new(big.Int).SetUint64(px), uint(24*j)))
+		}
+		var fe fr.Element
+		fe.SetBigInt(acc) // acc < 2^240, no reduction mod r
+		elems = append(elems, fe)
 	}
 
-	// Step 2: Build big.Int from pixels
-	result := big.NewInt(0)
-	for _, v := range packed {
-		// Shift the current value by 32 bits to the left
-		result.Lsh(result, 32)
-		// Add the next uint32
-		result.Add(result, big.NewInt(int64(v)))
-	}
-
-	// Step 3: Append Provenance info
+	// Provenance
 	for _, prov := range img.Provenance {
-		// Add Tr_Name
-		result.Lsh(result, 64) // shift 64 bits for uint64
-		result.Add(result, new(big.Int).SetUint64(prov.Tr_Name))
-
-		// Add Tr_Bound
-		result.Lsh(result, 64)
-		result.Add(result, new(big.Int).SetUint64(prov.Tr_Bound))
+		var name, bound fr.Element
+		name.SetUint64(prov.Tr_Name)
+		bound.SetUint64(prov.Tr_Bound)
+		elems = append(elems, name, bound)
 	}
 
-	return result
+	return elems
 }
 
-// Returns []byte represensation of an Image
-// This function is used to define the PxlBytes field of an image in NewImage()
-// Image -> big.Int -> fr.Element -> []byte
-func BigInt_to_Fr_Bytes(img Image) []byte {
-	var fe fr.Element
-	imgBigInt := ImageToBigInt(img)
-	fe.SetBigInt(imgBigInt)
-
-	return fe.Marshal()
-}
-
-/* ------------------------------------In-Circuit & Out-of-Circuit Hash Functions-------------------------------- */
-
-// Return MiMC hash digest of the PxlBytes of an Image
+// Returns the MiMC digest of an Image (32 bytes, big-endian field element).
 func ImageHash(img Image) []byte {
 	h := out_mimc.NewMiMC()
-	h.Write(img.PxlBytes)
+	for _, fe := range PackImage(img) {
+		b := fe.Marshal() // canonical 32-byte encoding, always < modulus
+		h.Write(b)
+	}
 	return h.Sum(nil)
 }
 
-// Return MiMC hash digest of the PxlBytes of an Fr_Image
+/* ------------------------------------------- In-circuit -------------------------------------------- */
+
+// Asserts that an Fr_Image is well formed:
+//   - every RGB channel is in [0, 255]
+//   - every pixel's location matches its index
+func Fr_AssertWellFormed(api frontend.API, img Fr_Image) {
+	rc := rangecheck.New(api)
+	for i := uint64(0); i < N2; i++ {
+		px := img.Pxls[i]
+		for c := 0; c < 3; c++ {
+			rc.Check(px.RGB[c], 8)
+		}
+		api.AssertIsEqual(px.Loc.X, i%N)
+		api.AssertIsEqual(px.Loc.Y, i/N)
+	}
+}
+
+// In-circuit mirror of PackImage. Packing is a linear combination,
+// so it adds no multiplication constraints.
+func Fr_PackImage(api frontend.API, img Fr_Image) []frontend.Variable {
+	elems := make([]frontend.Variable, 0, NbHashElems)
+
+	for e := uint64(0); e < NbPxlElems; e++ {
+		var acc frontend.Variable = 0
+		for j := uint64(0); j < PxlPerElem; j++ {
+			i := e*PxlPerElem + j
+			if i >= N2 {
+				break
+			}
+			rgb := img.Pxls[i].RGB
+			// px = R*2^16 + G*2^8 + B
+			px := api.Add(api.Mul(rgb[0], 1<<16), api.Mul(rgb[1], 1<<8), rgb[2])
+			shift := new(big.Int).Lsh(big.NewInt(1), uint(24*j))
+			acc = api.Add(acc, api.Mul(px, shift))
+		}
+		elems = append(elems, acc)
+	}
+
+	for _, prov := range img.Provenance {
+		elems = append(elems, prov.Tr_Name, prov.Tr_Bound)
+	}
+
+	return elems
+}
+
+// Returns the MiMC digest of an Fr_Image. Equal to ImageHash() of the same image.
+// Also asserts the image is well formed (see Fr_AssertWellFormed).
 func Fr_ImageHash(api frontend.API, img Fr_Image) frontend.Variable {
-	mimc, _ := mimc.NewMiMC(api)
-	mimc.Write(img.PxlBytes)
-	digest := mimc.Sum()
-	return digest
+	Fr_AssertWellFormed(api, img)
+
+	h, err := mimc.NewMiMC(api)
+	if err != nil {
+		panic(err) // only fails for unsupported curves; BN254 is supported
+	}
+	h.Write(Fr_PackImage(api, img)...)
+	return h.Sum()
 }

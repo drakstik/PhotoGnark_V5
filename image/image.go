@@ -37,8 +37,6 @@ type Provenance struct {
 type Image struct {
 	Pxls [N2]Pixel // Single dimension array of size N*N
 
-	PxlBytes []byte // Set by ImageToBytes()
-
 	// This field is a metadata field that sets upper bounds to transformations,
 	// 	For example: To maintain total contrast increase bounded at 10% of RGB values, the transformation's
 	//				  Apply() function can assert that bound is != 0 and bound is !> 10%, or we can check
@@ -46,7 +44,7 @@ type Image struct {
 	// 				  given transformation occured.
 	// This means the verifier will be able to see how much of the allocated provenance bounds has been used up
 	// so far. This does not reveal the previous pixel values, the params of the transformation, nor the order of
-	// the transformation. Provenance, alongside Pxls, is used to generate PxlBytes.
+	// the transformation. Provenance, alongside Pxls, is hashed by ImageHash().
 	Provenance [P]Provenance
 }
 

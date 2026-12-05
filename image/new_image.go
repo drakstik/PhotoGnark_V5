@@ -68,8 +68,7 @@ func NewImage(flag string) (Image, error) {
 		}
 	}
 
-	// Set PxlBytes & Provenance fields
-	newImage.PxlBytes = BigInt_to_Fr_Bytes(newImage)
+	// Set Provenance field
 	newImage.Provenance = [P]Provenance{
 		{
 			Tr_Name:  0, // "identity" == 0

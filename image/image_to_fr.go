@@ -29,8 +29,7 @@ func ImageToFr(img Image) Fr_Image {
 		fr_image.Pxls[i] = PixelToFr(img.Pxls[i])
 	}
 
-	// Set PxlBytes & Provenance fields
-	fr_image.PxlBytes = img.PxlBytes
+	// Set Provenance field
 	fr_image.Provenance = ProvenanceToFr(img.Provenance)
 
 	return fr_image
