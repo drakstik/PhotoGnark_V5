@@ -4,12 +4,12 @@ import (
 	"github.com/consensys/gnark-crypto/signature"
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/constraint"
-	"github.com/drakstik/PhotoGnark_ACDF/image"
+	"github.com/drakstik/PhotoGnark_V5/image"
 )
 
 // Prover keys from the Admin
 type ProverKeys struct {
-	CCS                constraint.ConstraintSystem // compiled circuit, made once by the Generator
+	CCS                constraint.ConstraintSystem // compiled tile circuit, made once by the Generator
 	ProvingKey         groth16.ProvingKey
 	Original_PublicKey signature.PublicKey
 }
@@ -23,8 +23,8 @@ type VerifierKeys struct {
 // A photograph passed from node to node.
 type Photograph struct {
 	/* Shared with viewers: enough to verify */
-	Img           image.Image   // the image being shown
-	PCD_Proof     groth16.Proof // proof that Img is authentic
+	Img           image.Image // the image being shown
+	Proof         ImageProof  // one proof per tile, proving Img is authentic
 	VerifyingKeys VerifierKeys
 
 	/* Prover-only: needed to create a new proof, never needed to verify.

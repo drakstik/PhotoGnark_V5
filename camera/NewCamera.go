@@ -7,7 +7,7 @@ import (
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
-	"github.com/drakstik/PhotoGnark_ACDF/photoproof"
+	"github.com/drakstik/PhotoGnark_V5/photoproof"
 )
 
 func NewCamera() Camera {

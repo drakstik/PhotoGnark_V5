@@ -1,29 +1,59 @@
 package image
 
-/* Constants */
-const N uint64 = 128
-const N2 uint64 = N * N // Total number of pixels in an image is N*N
-const P uint64 = 10     // Number of provenance slots
+/* ------------------------------------------ Geometry -------------------------------------------------
+
+An image is TX x TY tiles of N x N pixels. Each tile is proven separately with the
+same small circuit, so proving keys and memory stay small whatever the image size.
+
+The camera signs one Merkle root over all tile hashes plus the provenance hash.
+
+Development defaults are small so tests run fast. For a 1080 px photo use
+N = 128 and TX = TY = 9 (1152 x 1152, padded with black).
+------------------------------------------------------------------------------------------------------ */
+
+const N uint64 = 8
+const N2 uint64 = N * N // pixels per tile
+const TX uint64 = 2     // tiles across
+const TY uint64 = 2     // tiles down
+const K uint64 = TX * TY
+const W uint64 = TX * N // image width, in pixels
+const H uint64 = TY * N // image height, in pixels
+
+const P uint64 = 10 // number of provenance slots
+
+/*
+Merkle tree over the K tile hashes and 1 provenance hash, padded with zero leaves to 2^Depth.
+
+	Depth 7 supports up to 127 tiles (e.g. 9 x 9 = 81 tiles of 128 px for a 1080 px photo).
+*/
+const Depth = 7
+const NbLeaves uint64 = 1 << Depth
+const ProvLeaf uint64 = K // index of the provenance leaf
+
+// Compile-time guard: fails to compile if K + 1 leaves don't fit in the tree.
+const _ uint64 = NbLeaves - (K + 1)
 
 /* Transformation IDs. Provenance[id] holds the budget of transformation id. */
 const (
-	TrIdentity uint64 = 0 // no budget needed: identity changes nothing
-	TrContrast uint64 = 1 // contrast/brightness adjustment
+	TrIdentity = 0 // no budget needed: identity changes nothing
+	TrContrast = 1 // contrast/brightness adjustment
 )
 
 // Number of contrast adjustments a camera allows on a new image
-const ContrastBudget uint64 = 3
+const ContrastBudget = 3
 
-/* A pixel object */
+/* A pixel */
 type Pixel struct {
-	RGB [3]uint8      // Array representation
-	Loc PixelLocation // Pixel's 2D location. Convenience only: NOT hashed or proven; the authenticated location is the pixel's index in Pxls (i = y*N + x)
+	RGB [3]uint8
 }
 
-/* The (x,y) location of a pixel */
-type PixelLocation struct {
-	X uint64 // X dimenstion of a 2D matrix
-	Y uint64 // Y dimension of a 2D matrix
+/*
+A tile: N x N pixels. Pixel (x, y) of the tile is at index y*N + x.
+
+	A pixel's location is its index, which is fixed when the circuit is compiled.
+*/
+type Tile struct {
+	Pxls [N2]Pixel
 }
 
 // Object representing an Image's transformation bound credit.
@@ -35,32 +65,27 @@ type PixelLocation struct {
 //	we can use a "provenance" metadata field in the image (the field should be hashed alongside pixels)
 //	to bound transformations based on how many times they occurs or the size of the image.
 type Provenance struct {
-	// Transformation name for which this Provenance rule refers to
-	Tr_Name uint64
-	// Count or degrees or percentage of image size that is allowed to be transformed.
+	// Transformation name for which this Provenance rule refers to (8 bits)
+	Tr_Name uint8
+	// Count or degrees or percentage of image size that is allowed to be transformed (16 bits).
 	// Originally set by the Secure Camera.
-	Tr_Bound uint64
+	// The bit widths are what let all P slots pack into one field element for hashing.
+	Tr_Bound uint16
 }
 
-/* An image object. */
-type Image struct {
-	Pxls [N2]Pixel // Single dimension array of size N*N
+/*
+An image: K tiles (row-major: tile (tx, ty) is Tiles[ty*TX + tx]) and one provenance
 
-	// This field is a metadata field that sets upper bounds to transformations,
-	// 	For example: To maintain total contrast increase bounded at 10% of RGB values, the transformation's
-	//				  Apply() function can assert that bound is != 0 and bound is !> 10%, or we can check
-	//				  that the provenance's bound is exactly the value we expect it to be after the
-	// 				  given transformation occured.
-	// This means the verifier will be able to see how much of the allocated provenance bounds has been used up
-	// so far. This does not reveal the previous pixel values, the params of the transformation, nor the order of
-	// the transformation. Provenance, alongside Pxls, is hashed by ImageHash().
+	shared by the whole image. The verifier sees the provenance, i.e. how much of each
+	budget has been used, but not the previous pixels or the edit's parameters.
+*/
+type Image struct {
+	Tiles      [K]Tile
 	Provenance [P]Provenance
 }
 
-/*----------------------------------------------- Area Construction -------------------------------------*/
-// Represents an area inside an image.
-type Area struct {
-	Loc    PixelLocation
-	Width  uint64 // Starting at 1
-	Height uint64 // Starting at 1
+// Returns the pixel at image coordinates (x, y), with x < W and y < H.
+func (img *Image) At(x, y uint64) *Pixel {
+	tile := (y/N)*TX + x/N
+	return &img.Tiles[tile].Pxls[(y%N)*N+x%N]
 }

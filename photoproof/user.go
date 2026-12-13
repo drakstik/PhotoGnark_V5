@@ -4,10 +4,11 @@ import (
 	"crypto/rand"
 	"fmt"
 
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark-crypto/hash"
 	"github.com/consensys/gnark-crypto/signature"
 	ceddsa "github.com/consensys/gnark-crypto/signature/eddsa"
-	"github.com/drakstik/PhotoGnark_ACDF/image"
+	"github.com/drakstik/PhotoGnark_V5/image"
 )
 
 type User struct {
@@ -28,24 +29,24 @@ func NewUser() User {
 		SecretKey: secret_key,
 		PublicKey: secret_key.Public(),
 	}
-
 }
 
-// Out-of-circuit signing function,
-// Hashes the image using ImageHash and signs it with the user's secret key.
-func (user User) Sign(img image.Image) ([]byte, error) {
-	// Hash the img
-	digest := image.ImageHash(img)
+// Out-of-circuit signing of a Merkle root (a field element) with the user's secret key.
+func (user User) SignRoot(root fr.Element) ([]byte, error) {
+	msg := root.Marshal()
 
-	// Instantiate MIMC BN254 hash function, to be used in signing the image
+	// EdDSA's internal hash. Must match the MiMC used in Verify_Signature.
 	hFunc := hash.MIMC_BN254.New()
 
-	// Sign the digest with the hash function
-	signature, err := user.SecretKey.Sign(digest, hFunc)
+	signature, err := user.SecretKey.Sign(msg[:], hFunc)
 	if err != nil {
-		fmt.Println("Error while signing image: " + err.Error())
+		fmt.Println("Error while signing root: " + err.Error())
 		return nil, err
 	}
+	return signature, nil
+}
 
-	return signature, err
+// Signs an image as a camera: signs the Merkle root of its tiles and provenance.
+func (user User) Sign(img image.Image) ([]byte, error) {
+	return user.SignRoot(image.ImageTree(img).Root())
 }

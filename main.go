@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/drakstik/PhotoGnark_ACDF/examples"
-	"github.com/drakstik/PhotoGnark_ACDF/photoproof"
+	"github.com/drakstik/PhotoGnark_V5/examples"
+	"github.com/drakstik/PhotoGnark_V5/photoproof"
 )
 
 func main() {

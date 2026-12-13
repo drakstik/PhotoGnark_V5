@@ -6,8 +6,9 @@ import (
 
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/std/lookup/logderivlookup"
 	"github.com/consensys/gnark/std/rangecheck"
-	"github.com/drakstik/PhotoGnark_ACDF/image"
+	"github.com/drakstik/PhotoGnark_V5/image"
 )
 
 /*
@@ -76,9 +77,11 @@ func (tr Contrast_Tr) Apply(img image.Image, params Parameters) (image.Image, er
 	}
 
 	out := img // arrays are copied by value
-	for i := range out.Pxls {
-		for c := 0; c < 3; c++ {
-			out.Pxls[i].RGB[c] = ContrastChannel(img.Pxls[i].RGB[c], p)
+	for t := range out.Tiles {
+		for i := range out.Tiles[t].Pxls {
+			for c := 0; c < 3; c++ {
+				out.Tiles[t].Pxls[i].RGB[c] = ContrastChannel(img.Tiles[t].Pxls[i].RGB[c], p)
+			}
 		}
 	}
 	out.Provenance[image.TrContrast].Tr_Bound--
@@ -126,12 +129,23 @@ type Fr_Contrast_Tr struct {
 
 func (tr Fr_Contrast_Tr) GetFlag() frontend.Variable { return tr.Flag }
 
-// Returns 1 if out = contrast(in) with (Alpha, β), every pixel and provenance slot
-// is correct, and the contrast budget was available and spent by exactly 1. Else 0.
+// Alpha and beta are bound into the edit's Link: every tile must use the same ones.
+func (tr Fr_Contrast_Tr) LinkParams() []frontend.Variable {
+	return []frontend.Variable{tr.Alpha, tr.BetaShift}
+}
+
+// Returns 1 if the output tile = contrast(input tile) with (Alpha, β), the output
+// provenance equals the input provenance with the contrast budget spent by exactly 1,
+// and that budget was available. Else 0.
 //
 // Asserts only facts any honest prover can satisfy (parameter ranges, helper
 // values), so it is safe to run when another transformation is selected.
-func (tr Fr_Contrast_Tr) Check(api frontend.API, in, out *image.Fr_Image, hIn, hOut frontend.Variable) frontend.Variable {
+//
+// Cost: the contrast of every possible channel value (0..255) is computed once into
+// a lookup table; each channel then costs one table lookup. The lookup also proves
+// every input channel is in 0..255, which the circuit does not check itself.
+// Results are compared 10 pixels at a time, as packed field elements.
+func (tr Fr_Contrast_Tr) Check(api frontend.API, s Fr_Step) frontend.Variable {
 	rc := rangecheck.New(api)
 
 	// Parameter ranges (paper: 0 ≤ α ≤ 255, |β| ≤ 255)
@@ -139,30 +153,34 @@ func (tr Fr_Contrast_Tr) Check(api frontend.API, in, out *image.Fr_Image, hIn, h
 	rc.Check(tr.BetaShift, 9)
 	rc.Check(api.Sub(2*BetaMax, tr.BetaShift), 9) // BetaShift ≤ 510
 
-	oks := make([]frontend.Variable, 0, 3*image.N2+2*image.P)
-
-	// 1. Pixels: out channel == clamp(floor(Alpha·x/256) + β)
-	for i := uint64(0); i < image.N2; i++ {
-		for c := 0; c < 3; c++ {
-			expected := contrastChannel(api, rc, in.Pxls[i].RGB[c], tr.Alpha, tr.BetaShift)
-			oks = append(oks, api.IsZero(api.Sub(out.Pxls[i].RGB[c], expected)))
-		}
+	// 1. Lookup table: table[x] = contrast(x) for x = 0..255
+	table := logderivlookup.New(api)
+	for x := 0; x < 256; x++ {
+		table.Insert(contrastChannel(api, rc, x, tr.Alpha, tr.BetaShift))
 	}
 
-	// 2. Provenance: every slot unchanged, except the contrast budget which drops by 1
-	for k := uint64(0); k < image.P; k++ {
-		oks = append(oks, api.IsZero(api.Sub(out.Provenance[k].Tr_Name, in.Provenance[k].Tr_Name)))
+	// 2. Pixels: expected output channels = table[input channel]
+	expected := table.Lookup(image.Fr_TileChannels(s.TileIn)...)
 
-		if k == image.TrContrast {
-			// out.bound == in.bound - 1
-			oks = append(oks, api.IsZero(api.Sub(out.Provenance[k].Tr_Bound, api.Sub(in.Provenance[k].Tr_Bound, 1))))
-		} else {
-			oks = append(oks, api.IsZero(api.Sub(out.Provenance[k].Tr_Bound, in.Provenance[k].Tr_Bound)))
-		}
+	// Compare 10 pixels at a time. Expected channels are 8-bit table values and output
+	// channels are range-checked, so equal packed values <=> equal channels.
+	expPacked := image.Fr_PackChannels(api, expected)
+	outPacked := image.Fr_PackChannels(api, image.Fr_TileChannels(s.TileOut))
+	oks := make([]frontend.Variable, 0, image.NbPxlElems+1)
+	for e := range expPacked {
+		oks = append(oks, api.IsZero(api.Sub(outPacked[e], expPacked[e])))
 	}
 
-	// 3. Budget available: in.bound != 0
-	budgetLeft := api.Sub(1, api.IsZero(in.Provenance[image.TrContrast].Tr_Bound))
+	// 3. Provenance: every slot unchanged, except the contrast budget which drops by 1.
+	//    Packed, that is: out = in - 2^(24*TrContrast + 8)  (the contrast slot's bound field).
+	inProv := image.Fr_PackProvenance(api, s.ProvIn)
+	outProv := image.Fr_PackProvenance(api, s.ProvOut)
+	spend := new(big.Int).Lsh(big.NewInt(1), uint(24*image.TrContrast+8))
+	oks = append(oks, api.IsZero(api.Sub(outProv, api.Sub(inProv, spend))))
+
+	// 4. Budget available: in.bound != 0
+	//    (also rules out a borrow from the next slot in the packed subtraction above)
+	budgetLeft := api.Sub(1, api.IsZero(s.ProvIn[image.TrContrast].Tr_Bound))
 
 	return api.Mul(allOnes(api, oks), budgetLeft)
 }

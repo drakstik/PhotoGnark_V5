@@ -2,7 +2,7 @@ package photoproof
 
 import (
 	"github.com/consensys/gnark/frontend"
-	"github.com/drakstik/PhotoGnark_ACDF/image"
+	"github.com/drakstik/PhotoGnark_V5/image"
 )
 
 /*--------------------------------------------Identity Transformation--------------------------------------------*/
@@ -28,11 +28,13 @@ type Fr_Identity_Tr struct {
 
 func (tr Fr_Identity_Tr) GetFlag() frontend.Variable { return tr.Flag }
 
-// Returns 1 if in and out are identical, else 0.
+func (tr Fr_Identity_Tr) LinkParams() []frontend.Variable { return nil }
+
+// Returns 1 if the input and output tile, and the input and output provenance, are identical.
 //
 // PhotoProof paper, Section V-E: "Identical images have the same pixel data as well
-// as the same metadata." The image hash covers all pixels and provenance, so equal
-// hashes = identical images. Identity needs no budget: applying it changes nothing.
-func (tr Fr_Identity_Tr) Check(api frontend.API, in, out *image.Fr_Image, hIn, hOut frontend.Variable) frontend.Variable {
-	return api.IsZero(api.Sub(hIn, hOut))
+// as the same metadata." Hashes cover all pixels and provenance, so equal hashes =
+// identical. Identity needs no budget: applying it changes nothing.
+func (tr Fr_Identity_Tr) Check(api frontend.API, s Fr_Step) frontend.Variable {
+	return api.Mul(api.IsZero(api.Sub(s.HIn, s.HOut)), api.IsZero(api.Sub(s.PIn, s.POut)))
 }

@@ -35,9 +35,9 @@ Because the signature is checked inside the circuit, the original image's hash i
 
 - An image is `N×N` pixels of `[R, G, B]` bytes plus `P` provenance slots.
 - A pixel's location is its index in the array (`i = y*N + x`). It is fixed when the circuit is compiled and is not part of the witness.
-- **Packing:** 10 pixels (24 bits each, 240 bits total) fit in one BN254 scalar field element. Provenance values get one element each.
-- **Hash:** MiMC over the packed elements, computed the same way in circuit (`Fr_ImageHash`) and out of circuit (`ImageHash`).
-- **Range checks:** every channel is checked to be in `[0, 255]` inside the circuit. Without this, `(G, B)` and `(G-1, B+256)` would pack to the same value.
+- **Packing:** 10 pixels (24 bits each, 240 bits total) fit in one BN254 scalar field element. All 10 provenance slots (8-bit name, 16-bit budget) fit in one more element.
+- **Hash:** Poseidon2 (Merkle-Damgard, default BN254 parameters) over the packed elements, computed the same way in circuit (`Fr_ImageHash`) and out of circuit (`ImageHash`). It replaced MiMC because image hashing is ~78% of the circuit, and Poseidon2 costs ~40% less per element.
+- **Range checks:** every channel and provenance name is checked to be 8 bits, and every budget 16 bits, inside the circuit. Without this, `(G, B)` and `(G-1, B+256)` would pack to the same value.
 
 ### Circuit (`photoproof/photognark.go`)
 
@@ -54,7 +54,7 @@ Every `Check` runs for every proof (circuits have no `if`). A `Check` may *asser
 | Name | Rule | Budget |
 |---|---|---|
 | Identity | output = input (equal hashes) | none |
-| Contrast/brightness | `y = clamp(floor(Alpha·x/256) + β, 0, 255)`, `α = Alpha/256 ∈ [0, 256)`, `β ∈ [-255, 255]` (paper Section V-E) | 3 per original; each edit spends 1 |
+| Contrast/brightness | `y = clamp(floor(Alpha·x/256) + β, 0, 255)`, `α = Alpha/256 ∈ [0, 256)`, `β ∈ [-255, 255]` (paper Section V-E). In circuit: computed once for all 256 channel values into a lookup table; each channel is one lookup | 3 per original; each edit spends 1 |
 
 Originality is proven as the identity transformation from the signed original to itself.
 
@@ -82,19 +82,28 @@ Change the image size with `const N` in `image/image.go`.
 
 ## Results
 
-Groth16 on BN254, local machine:
+Groth16 on BN254, one local machine. PhotoGnark times are medians of 6 runs (N=16), 3 runs (N=32) and 1 run (N=128). PhotoProof [1] figures are from its Table II.
 
-| | PhotoGnark, N=5 | PhotoProof [1], N=16 |
-|---|---|---|
-| Constraints | 25,456 | 171,815 |
-| Setup | 0.75 s | 16.9 s |
-| Prove | ~0.1 s | 14.0 s |
-| Verify | ~1.7 ms (incl. image hash) | — |
-| Proving key | 4.4 MB | 144 MB |
-| Verifying key | 592 B | — |
-| Proof | 196 B | ~2.7 KB |
+| N | | Constraints | Setup | Prove (contrast edit) | Verify | Proving key | Verifying key | Proof |
+|---|---|---|---|---|---|---|---|---|
+| 16 | PhotoGnark | 60,674 | 5.0 s | 0.55 s | 4.9 ms | 11.1 MB | 592 B | 196 B |
+| 16 | PhotoProof | 171,815 | 16.9 s | 14.0 s | 90 ms | 144.4 MB | 2.7 MB | 2.67 KB |
+| 32 | PhotoGnark | 178,449 | 17.4 s | 1.64 s | 9.1 ms | 36.2 MB | 592 B | 196 B |
+| 32 | PhotoProof | 706,959 | 32.9 s | 25.2 s | 100 ms | 255.5 MB | 2.7 MB | 2.67 KB |
+| 128 | PhotoGnark | 2,514,823 | 313 s | 25.5 s | 83 ms | 505 MB | 592 B | 196 B |
+| 128 | PhotoProof | 12,531,999 | 367 s | 306 s | 500 ms | 2,601 MB | 2.7 MB | 2.67 KB |
 
-PhotoProof's numbers include more transformations (crop, flip, transpose, rotation), so the comparison is indicative only.
+At N=128: 5× fewer constraints, 12× faster proving, 6× faster verification, a 5× smaller proving key and a 14× smaller proof. Setup (once per camera) is about the same.
+
+PhotoGnark's verify time includes hashing the image. Its verifying key stays 592 B at any N, because the only public inputs are the output hash and the camera key.
+
+These are indicative, not like-for-like:
+- PhotoProof's circuit also supports crop, flip, transpose and rotation, and uses recursive proofs (PCD); PhotoGnark currently has identity and contrast, without recursion.
+- The machines differ (PhotoProof's prototype ran on 2016 hardware).
+- Timings vary between runs on a busy machine (for N=16, prove ranged 0.26–0.57 s).
+
+For large N, raise Go's default 10-minute test timeout:
+`go test ./camera -run TestBenchmarkPhotoGnark -v -count=1 -timeout 60m`
 
 ## Status and limitations
 
@@ -110,7 +119,7 @@ PhotoProof's numbers include more transformations (crop, flip, transpose, rotati
 | V1 | One circuit and key pair per transformation; image JSON-encoded into one field element; proof shipped with its public witness; viewer later recreated the witness | Verifiers must rebuild public inputs themselves. One circuit per transformation reveals which edit was made. |
 | V3 | Single circuit; each channel and location hashed as its own field element; `api.Select` between "original" and "edited" cases | Hashing every value separately is sound but costly. `api.Select` does not skip assertions. |
 | V4 | Hash and signature examples; in-circuit pixels without locations; pixels packed into one big integer | Locations need not be in the witness. One big integer silently overflows the field. |
-| V5 | Single universal circuit, packed and range-checked MiMC hash, in-circuit signature, only the output hash public, flag-sum selection, provenance budgets | |
+| V5 | Single universal circuit, packed and range-checked Poseidon2 hash, in-circuit signature, only the output hash public, flag-sum selection, provenance budgets | |
 
 ## Bibliography
 

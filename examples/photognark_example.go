@@ -3,8 +3,8 @@ package examples
 import (
 	"fmt"
 
-	"github.com/drakstik/PhotoGnark_ACDF/camera"
-	"github.com/drakstik/PhotoGnark_ACDF/photoproof"
+	"github.com/drakstik/PhotoGnark_V5/camera"
+	"github.com/drakstik/PhotoGnark_V5/photoproof"
 )
 
 func NewCamera_Example() camera.Camera {

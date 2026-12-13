@@ -1,17 +1,19 @@
 package camera
 
-// End-to-end tests with real Groth16 proofs.
+// End-to-end tests with real Groth16 proofs, on whole images.
 // Run: go test ./camera -run TestEndToEnd -v -count=1
 
 import (
 	"testing"
 
-	"github.com/drakstik/PhotoGnark_ACDF/image"
-	"github.com/drakstik/PhotoGnark_ACDF/photoproof"
+	"github.com/drakstik/PhotoGnark_V5/image"
+	"github.com/drakstik/PhotoGnark_V5/photoproof"
 )
 
 func TestEndToEnd(t *testing.T) {
 	cam := NewCamera()
+	editor := photoproof.NewUser()
+	ctP := photoproof.Contrast_Tr_Params{Alpha: 320, Beta: -10}
 
 	// 1. Original photo verifies
 	photo, err := cam.TakePhotograph("random")
@@ -22,19 +24,17 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal("original photo did not verify: ", err)
 	}
 
-	editor := photoproof.NewUser()
-
 	// 2. Identity edit verifies
-	edited, err := editor.Edit(photo, photoproof.Identity_Tr{}, photoproof.Identity_Tr_Params{})
+	same, err := editor.Edit(photo, photoproof.Identity_Tr{}, photoproof.Identity_Tr_Params{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := edited.Verify(); err != nil {
+	if err := same.Verify(); err != nil {
 		t.Fatal("identity-edited photo did not verify: ", err)
 	}
 
 	// 3. Contrast edit verifies, and spends one budget unit
-	contrasted, err := editor.Edit(photo, photoproof.Contrast_Tr{}, photoproof.Contrast_Tr_Params{Alpha: 320, Beta: -10})
+	contrasted, err := editor.Edit(photo, photoproof.Contrast_Tr{}, ctP)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestEndToEnd(t *testing.T) {
 
 	// 4. Changing one pixel of the shown image must fail verification
 	tampered := contrasted
-	tampered.Img.Pxls[0].RGB[0] ^= 1
+	tampered.Img.Tiles[image.K-1].Pxls[0].RGB[0] ^= 1
 	if err := tampered.Verify(); err == nil {
 		t.Fatal("tampered image verified")
 	}
@@ -64,5 +64,41 @@ func TestEndToEnd(t *testing.T) {
 	wrongKey.VerifyingKeys.Original_PublicKey = photoproof.NewUser().PublicKey
 	if err := wrongKey.Verify(); err == nil {
 		t.Fatal("proof verified under a different camera key")
+	}
+
+	if image.K < 2 {
+		return
+	}
+
+	// 7. Swapping two tiles' proofs must fail verification
+	swapped := contrasted
+	swapped.Proof.Tiles[0], swapped.Proof.Tiles[1] = swapped.Proof.Tiles[1], swapped.Proof.Tiles[0]
+	if err := swapped.Verify(); err == nil {
+		t.Fatal("image with swapped tile proofs verified")
+	}
+
+	// 8. Splicing: tile 0 (and its proof) from a different contrast edit of the same
+	//    photo. Each tile verifies on its own, but the Links differ.
+	brighter, err := editor.Edit(photo, photoproof.Contrast_Tr{}, photoproof.Contrast_Tr_Params{Alpha: 256, Beta: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spliced := contrasted
+	spliced.Img.Tiles[0] = brighter.Img.Tiles[0]
+	spliced.Proof.Tiles[0] = brighter.Proof.Tiles[0]
+	if err := spliced.Verify(); err == nil {
+		t.Fatal("image spliced from two different edits verified")
+	}
+
+	// 9. Splicing a tile from a different camera photo
+	other, err := cam.TakePhotograph("random")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed := photo
+	mixed.Img.Tiles[0] = other.Img.Tiles[0]
+	mixed.Proof.Tiles[0] = other.Proof.Tiles[0]
+	if err := mixed.Verify(); err == nil {
+		t.Fatal("image spliced from two photos verified")
 	}
 }

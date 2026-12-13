@@ -5,23 +5,18 @@ import (
 )
 
 // [Gnark-friendly] A pixel object that can be manipulated by Gnark circuits.
-//
-// No location field: a pixel's location is its array index (i = y*N + x),
-// which is fixed when the circuit is compiled. Transformations that move
-// pixels (flip, transpose, crop) compute indices in Go at compile time,
-// so locations cost no witness values and no constraints.
 type Fr_Pixel struct {
-	RGB [3]frontend.Variable `gnark:",inherit"` // Array representation
+	RGB [3]frontend.Variable `gnark:",inherit"`
 }
 
-// [Gnark-friendly] Object representing an Fr_Image's transformation bound credits.
+// [Gnark-friendly] A tile. No location fields: a pixel's location is its array
+// index (y*N + x), fixed when the circuit is compiled, so locations cost nothing.
+type Fr_Tile struct {
+	Pxls [N2]Fr_Pixel `gnark:",inherit"`
+}
+
+// [Gnark-friendly] One provenance slot.
 type Fr_Provenance struct {
 	Tr_Name  frontend.Variable
 	Tr_Bound frontend.Variable
-}
-
-// [Gnark-friendly] An image object that can be manipulated by Gnark circuits
-type Fr_Image struct {
-	Pxls       [N2]Fr_Pixel     `gnark:",inherit"`
-	Provenance [P]Fr_Provenance `gnark:",inherit"`
 }

@@ -3,37 +3,43 @@ package photoproof
 import (
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/signature/eddsa"
-	"github.com/drakstik/PhotoGnark_ACDF/image"
+	"github.com/drakstik/PhotoGnark_V5/image"
 )
 
 /*
-PhotoGnark compliance predicate (single-hop, before recursion).
+PhotoGnark compliance predicate: one proof per tile (single-hop, before recursion).
 
-Statement proven:
+The camera signs the Merkle root of its image (all tile hashes + the provenance hash).
+An edit produces K tile proofs. Tile proof i states:
 
-	"I know an image Img_in signed by the camera (AdminPK), and an image Img_out
-	 with ImageHash(Img_out) = Digest_out, such that Img_out is the result of
-	 exactly one permissible transformation applied to Img_in."
+	"I know an image signed by the camera (AdminPK), whose tile i, under one permissible
+	 transformation, becomes the tile with hash Digest_out; and whose provenance, under
+	 the same transformation, becomes the provenance with hash ProvDigest_out.
+	 Link = H(TagLink, signed root, Salt, transformation flags and parameters)."
 
-Public inputs (what the verifier supplies):
-  - Digest_out: ImageHash of the image the verifier is looking at.
-    The verifier computes it itself, outside the circuit.
-  - AdminPK:    the camera's public key (part of the verifying keys).
-
-Everything else is secret: both images' pixels, the camera signature,
-and which transformation was applied.
-
-Each image is hashed exactly once.
+The verifier computes Digest_out for each tile and ProvDigest_out from the image it is
+shown, and requires all K proofs to carry the same Link. Since the salt is random per
+edit, Link reveals neither the original (its root) nor the edit's parameters, but it
+ties all tiles to one original and one edit: tiles from different photos or different
+edits cannot be spliced together.
 */
 type PhotoGnark struct {
 	// Public
-	Digest_out frontend.Variable `gnark:",public"`
-	AdminPK    eddsa.PublicKey   `gnark:",public"`
+	TileIndex      frontend.Variable `gnark:",public"` // which tile this proof is for
+	Digest_out     frontend.Variable `gnark:",public"` // TileHash of the output tile
+	ProvDigest_out frontend.Variable `gnark:",public"` // ProvHash of the output provenance
+	Link           frontend.Variable `gnark:",public"` // same for every tile of one edit
+	AdminPK        eddsa.PublicKey   `gnark:",public"` // camera key
 
 	// Secret
-	Img_in  image.Fr_Image  `gnark:",secret"`
-	Img_out image.Fr_Image  `gnark:",secret"`
-	Sig_in  eddsa.Signature `gnark:",secret"` // camera signature over ImageHash(Img_in)
+	Tile_in   image.Fr_Tile                  `gnark:",secret"`
+	Tile_out  image.Fr_Tile                  `gnark:",secret"`
+	Prov_in   [image.P]image.Fr_Provenance   `gnark:",secret"`
+	Prov_out  [image.P]image.Fr_Provenance   `gnark:",secret"`
+	Path_tile [image.Depth]frontend.Variable `gnark:",secret"` // Merkle path of tile TileIndex
+	Path_prov [image.Depth]frontend.Variable `gnark:",secret"` // Merkle path of the provenance leaf
+	Sig_root  eddsa.Signature                `gnark:",secret"` // camera signature over the root
+	Salt      frontend.Variable              `gnark:",secret"` // random per edit, hides Link's contents
 
 	/* Permissible transformations. Exactly one must have Flag = 1. */
 	Identity Fr_Identity_Tr `gnark:",secret"`
@@ -41,18 +47,33 @@ type PhotoGnark struct {
 }
 
 func (circuit *PhotoGnark) Define(api frontend.API) error {
-	// 1. Hash each image once
-	hIn := image.Fr_ImageHash(api, circuit.Img_in)
-	hOut := image.Fr_ImageHash(api, circuit.Img_out)
+	// 1. Hash the tiles and provenances once each.
+	//    Input tile channels are not range-checked here; see Fr_Transformation.Check.
+	hIn := image.Fr_TileHash(api, &circuit.Tile_in, false)
+	hOut := image.Fr_TileHash(api, &circuit.Tile_out, true)
+	pIn := image.Fr_ProvHash(api, &circuit.Prov_in)
+	pOut := image.Fr_ProvHash(api, &circuit.Prov_out)
 
-	// 2. The output image is the one the verifier is looking at
+	// 2. The outputs are what the verifier is looking at
 	api.AssertIsEqual(hOut, circuit.Digest_out)
+	api.AssertIsEqual(pOut, circuit.ProvDigest_out)
 
-	// 3. The input image was signed by the camera
-	Verify_Signature(api, hIn, circuit.Sig_in, circuit.AdminPK)
+	// 3. The input tile and input provenance are leaves of the same Merkle root...
+	root := image.Fr_MerkleRoot(api, hIn, circuit.TileIndex, circuit.Path_tile)
+	api.AssertIsEqual(image.Fr_MerkleRootAt(api, pIn, image.ProvLeaf, circuit.Path_prov), root)
 
-	// 4. Img_in -> Img_out is exactly one permissible transformation
-	Check_Transformation(api, circuit, hIn, hOut)
+	// 4. ...which the camera signed
+	Verify_Signature(api, root, circuit.Sig_root, circuit.AdminPK)
+
+	// 5. Link binds this proof to the root, the salt and the transformation's parameters
+	api.AssertIsEqual(circuit.Link, Fr_Link(api, root, circuit.Salt, circuit.transformations()))
+
+	// 6. Exactly one permissible transformation turns the inputs into the outputs
+	Check_Transformation(api, circuit, Fr_Step{
+		TileIn: &circuit.Tile_in, TileOut: &circuit.Tile_out,
+		ProvIn: &circuit.Prov_in, ProvOut: &circuit.Prov_out,
+		HIn: hIn, HOut: hOut, PIn: pIn, POut: pOut,
+	})
 
 	return nil
 }
@@ -66,15 +87,25 @@ func (circuit *PhotoGnark) transformations() []Fr_Transformation {
 	}
 }
 
+// Link = H(TagLink, root, salt, then for each transformation: flag, its LinkParams...)
+func Fr_Link(api frontend.API, root, salt frontend.Variable, trs []Fr_Transformation) frontend.Variable {
+	elems := []frontend.Variable{image.TagLink, root, salt}
+	for _, tr := range trs {
+		elems = append(elems, tr.GetFlag())
+		elems = append(elems, tr.LinkParams()...)
+	}
+	return image.Fr_Hash(api, elems...)
+}
+
 // Asserts that exactly one transformation is selected, and that it holds.
 //
-// Each Check() returns 0/1 and must NOT assert, because every Check() runs
-// for every proof (circuits have no if/else). Only the selected
+// Each Check() returns 0/1 and must NOT assert image relations, because every
+// Check() runs for every proof (circuits have no if/else). Only the selected
 // transformation's result counts:
 //
 //	sum(flag_i)          == 1   exactly one transformation selected
 //	sum(flag_i * ok_i)   == 1   and it holds
-func Check_Transformation(api frontend.API, circuit *PhotoGnark, hIn, hOut frontend.Variable) {
+func Check_Transformation(api frontend.API, circuit *PhotoGnark, s Fr_Step) {
 	var nbFlags frontend.Variable = 0
 	var nbOk frontend.Variable = 0
 
@@ -82,7 +113,7 @@ func Check_Transformation(api frontend.API, circuit *PhotoGnark, hIn, hOut front
 		flag := tr.GetFlag()
 		api.AssertIsBoolean(flag)
 
-		ok := tr.Check(api, &circuit.Img_in, &circuit.Img_out, hIn, hOut)
+		ok := tr.Check(api, s)
 
 		nbFlags = api.Add(nbFlags, flag)
 		nbOk = api.Add(nbOk, api.Mul(flag, ok))

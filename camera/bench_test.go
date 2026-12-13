@@ -1,12 +1,15 @@
 package camera
 
-// Benchmark mirroring PhotoProof's Table II:
-// constraints, setup, prove, verify times, key sizes, proof size.
+// Benchmark: per-tile circuit (like PhotoProof's Table II) and whole-image totals.
 //
-// Run: go test ./camera -run TestBenchmarkPhotoGnark -v -count=1
+// Run:   go test ./camera -run TestBenchmarkPhotoGnark -v -count=1 -timeout 120m
+// Tiles proven at the same time (default 1):
+//        PHOTOGNARK_WORKERS=2 go test ./camera -run TestBenchmarkPhotoGnark -v -count=1 -timeout 120m
 
 import (
 	"io"
+	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -14,8 +17,8 @@ import (
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
-	"github.com/drakstik/PhotoGnark_ACDF/image"
-	"github.com/drakstik/PhotoGnark_ACDF/photoproof"
+	"github.com/drakstik/PhotoGnark_V5/image"
+	"github.com/drakstik/PhotoGnark_V5/photoproof"
 )
 
 func size(t *testing.T, w io.WriterTo) int64 {
@@ -27,6 +30,9 @@ func size(t *testing.T, w io.WriterTo) int64 {
 }
 
 func TestBenchmarkPhotoGnark(t *testing.T) {
+	if w, err := strconv.Atoi(os.Getenv("PHOTOGNARK_WORKERS")); err == nil && w > 0 {
+		photoproof.ProveWorkers = w
+	}
 	field := ecc.BN254.ScalarField()
 
 	start := time.Now()
@@ -50,7 +56,7 @@ func TestBenchmarkPhotoGnark(t *testing.T) {
 		VerifyingKey: photoproof.VerifierKeys{VerifyingKey: vk, Original_PublicKey: admin.PublicKey},
 	}
 
-	// Prove originality (identity)
+	// Prove originality (identity), all tiles
 	start = time.Now()
 	photo, err := cam.TakePhotograph("random")
 	if err != nil {
@@ -58,7 +64,7 @@ func TestBenchmarkPhotoGnark(t *testing.T) {
 	}
 	tProveId := time.Since(start)
 
-	// Prove a contrast edit
+	// Prove a contrast edit, all tiles
 	start = time.Now()
 	edited, err := photoproof.NewUser().Edit(photo, photoproof.Contrast_Tr{}, photoproof.Contrast_Tr_Params{Alpha: 320, Beta: -10})
 	if err != nil {
@@ -72,10 +78,13 @@ func TestBenchmarkPhotoGnark(t *testing.T) {
 	}
 	tVerify := time.Since(start)
 
-	t.Logf("N=%d  constraints=%d  public=%d  secret=%d",
-		image.N, ccs.GetNbConstraints(), ccs.GetNbPublicVariables(), ccs.GetNbSecretVariables())
-	t.Logf("compile=%v  setup=%v  prove(identity)=%v  prove(contrast)=%v  verify=%v (incl. image hash)",
-		tCompile, tSetup, tProveId, tProveCt, tVerify)
-	t.Logf("pk=%.2f MB  vk=%d B  proof=%d B",
-		float64(size(t, pk))/1e6, size(t, vk), size(t, edited.PCD_Proof))
+	k := time.Duration(image.K)
+	t.Logf("image %dx%d = %d tiles of %dx%d  workers=%d", image.W, image.H, image.K, image.N, image.N, photoproof.ProveWorkers)
+	t.Logf("per tile: constraints=%d  public=%d  secret=%d  pk=%.2f MB  vk=%d B  proof=%d B",
+		ccs.GetNbConstraints(), ccs.GetNbPublicVariables(), ccs.GetNbSecretVariables(),
+		float64(size(t, pk))/1e6, size(t, vk), size(t, edited.Proof.Tiles[0]))
+	t.Logf("once:  compile=%v  setup=%v", tCompile, tSetup)
+	t.Logf("image: prove(identity)=%v  prove(contrast)=%v  verify=%v (incl. hashing)  proofs=%d B",
+		tProveId, tProveCt, tVerify, int64(image.K)*size(t, edited.Proof.Tiles[0]))
+	t.Logf("per tile (average): prove(contrast)=%v  verify=%v", tProveCt/k, tVerify/k)
 }

@@ -16,20 +16,18 @@ func (user User) Edit(photo_in Photograph, tr Transformation, params Parameters)
 		return Photograph{}, err
 	}
 
-	proof, err := Prove(photo_in.ProvingKeys, photo_in.Original, photo_in.Original_Signature, img_out, tr, params)
+	proof, err := ProveImage(photo_in.ProvingKeys, photo_in.Original, photo_in.Original_Signature, img_out, tr, params)
 	if err != nil {
 		fmt.Println("[Edit] Proving image failed\n" + err.Error())
 		return Photograph{}, err
 	}
 
-	photo_out := Photograph{
+	return Photograph{
 		Img:                img_out,
-		PCD_Proof:          proof,
+		Proof:              proof,
 		VerifyingKeys:      photo_in.VerifyingKeys,
 		ProvingKeys:        photo_in.ProvingKeys,
 		Original:           photo_in.Original,
 		Original_Signature: photo_in.Original_Signature,
-	}
-
-	return photo_out, nil
+	}, nil
 }

@@ -6,20 +6,12 @@ import (
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/test"
 )
 
-// Circuit: the hash of the (secret) image equals the public digest.
-type hashCircuit struct {
-	Img    Fr_Image
-	Digest frontend.Variable `gnark:",public"`
-}
-
-func (c *hashCircuit) Define(api frontend.API) error {
-	api.AssertIsEqual(Fr_ImageHash(api, c.Img), c.Digest)
-	return nil
-}
+var field = ecc.BN254.ScalarField()
 
 func newImg(t *testing.T, flag string) Image {
 	img, err := NewImage(flag)
@@ -29,62 +21,169 @@ func newImg(t *testing.T, flag string) Image {
 	return img
 }
 
-func solve(img Fr_Image, digest []byte) error {
-	return test.IsSolved(&hashCircuit{}, &hashCircuit{Img: img, Digest: digest}, ecc.BN254.ScalarField())
+/* ---------------------------------------- Tile hash -------------------------------------------- */
+
+type tileCircuit struct {
+	Tile   Fr_Tile
+	Digest frontend.Variable `gnark:",public"`
 }
 
-// In-circuit hash == out-of-circuit hash.
-func TestHashMatches(t *testing.T) {
+func (c *tileCircuit) Define(api frontend.API) error {
+	api.AssertIsEqual(Fr_TileHash(api, &c.Tile, true), c.Digest)
+	return nil
+}
+
+func solveTile(tile Fr_Tile, digest fr.Element) error {
+	return test.IsSolved(&tileCircuit{}, &tileCircuit{Tile: tile, Digest: FrVar(digest)}, field)
+}
+
+func TestTileHashMatches(t *testing.T) {
 	for _, flag := range []string{"black", "white", "random"} {
 		img := newImg(t, flag)
-		if err := solve(ImageToFr(img), ImageHash(img)); err != nil {
-			t.Fatalf("%s image: in-circuit hash differs from ImageHash: %v", flag, err)
+		for i := uint64(0); i < K; i++ {
+			if err := solveTile(TileToFr(img.Tiles[i]), TileHash(img.Tiles[i])); err != nil {
+				t.Fatalf("%s image, tile %d: in-circuit hash differs from TileHash: %v", flag, i, err)
+			}
 		}
 	}
 }
 
-// Changing one pixel must change the hash (out-of-circuit) and fail the circuit.
 func TestOnePixelChangeDetected(t *testing.T) {
 	img := newImg(t, "random")
-	digest := ImageHash(img)
+	digest := TileHash(img.Tiles[0])
 
-	edited := img
-	edited.Pxls[N2-1].RGB[2] ^= 1 // flip the lowest bit of the last pixel's blue channel
+	edited := img.Tiles[0]
+	edited.Pxls[N2-1].RGB[2] ^= 1
 
-	if string(ImageHash(edited)) == string(digest) {
+	if TileHash(edited) == digest {
 		t.Fatal("hash did not change after editing one pixel")
 	}
-	if err := solve(ImageToFr(edited), digest); err == nil {
-		t.Fatal("circuit accepted an edited image against the original digest")
-	}
-}
-
-// Changing provenance must change the hash.
-func TestProvenanceChangeDetected(t *testing.T) {
-	img := newImg(t, "random")
-	digest := ImageHash(img)
-
-	edited := img
-	edited.Provenance[0].Tr_Bound++
-
-	if string(ImageHash(edited)) == string(digest) {
-		t.Fatal("hash did not change after editing provenance")
-	}
-	if err := solve(ImageToFr(edited), digest); err == nil {
-		t.Fatal("circuit accepted edited provenance against the original digest")
+	if err := solveTile(TileToFr(edited), digest); err == nil {
+		t.Fatal("circuit accepted an edited tile against the original digest")
 	}
 }
 
 // (G, B) -> (G-1, B+256) packs to the same value. The 8-bit range check must reject it.
 func TestOutOfRangeChannelRejected(t *testing.T) {
 	img := newImg(t, "white") // G = 255, so G-1 is valid
-	digest := ImageHash(img)
+	digest := TileHash(img.Tiles[0])
 
-	fake := ImageToFr(img)
+	fake := TileToFr(img.Tiles[0])
 	fake.Pxls[0].RGB[1] = 254
 	fake.Pxls[0].RGB[2] = 255 + 256
 
-	if err := solve(fake, digest); err == nil {
+	if err := solveTile(fake, digest); err == nil {
 		t.Fatal("circuit accepted a pixel channel > 255 (packing collision)")
+	}
+}
+
+/* ------------------------------------- Provenance hash ----------------------------------------- */
+
+type provCircuit struct {
+	Prov   [P]Fr_Provenance
+	Digest frontend.Variable `gnark:",public"`
+}
+
+func (c *provCircuit) Define(api frontend.API) error {
+	api.AssertIsEqual(Fr_ProvHash(api, &c.Prov), c.Digest)
+	return nil
+}
+
+func solveProv(p [P]Fr_Provenance, digest fr.Element) error {
+	return test.IsSolved(&provCircuit{}, &provCircuit{Prov: p, Digest: FrVar(digest)}, field)
+}
+
+func TestProvHashMatches(t *testing.T) {
+	img := newImg(t, "random")
+	if err := solveProv(ProvenanceToFr(img.Provenance), ProvHash(img.Provenance)); err != nil {
+		t.Fatal("in-circuit provenance hash differs from ProvHash: ", err)
+	}
+
+	edited := img.Provenance
+	edited[TrContrast].Tr_Bound++
+	if ProvHash(edited) == ProvHash(img.Provenance) {
+		t.Fatal("provenance hash did not change after editing a bound")
+	}
+}
+
+// Slot (name, bound) -> (name+256, bound-1) packs to the same value. Range checks must reject it.
+func TestOutOfRangeProvenanceRejected(t *testing.T) {
+	img := newImg(t, "random")
+	fake := ProvenanceToFr(img.Provenance)
+	k := TrContrast
+	fake[k].Tr_Name = int(img.Provenance[k].Tr_Name) + 256
+	fake[k].Tr_Bound = int(img.Provenance[k].Tr_Bound) - 1
+
+	if err := solveProv(fake, ProvHash(img.Provenance)); err == nil {
+		t.Fatal("circuit accepted a provenance name > 255 (packing collision)")
+	}
+}
+
+/* ------------------------------------------ Merkle --------------------------------------------- */
+
+type merkleCircuit struct {
+	Leaf  frontend.Variable
+	Index frontend.Variable `gnark:",public"`
+	Path  [Depth]frontend.Variable
+	Root  frontend.Variable `gnark:",public"`
+}
+
+func (c *merkleCircuit) Define(api frontend.API) error {
+	api.AssertIsEqual(Fr_MerkleRoot(api, c.Leaf, c.Index, c.Path), c.Root)
+	// The fixed-index version must agree whenever the index is the provenance leaf
+	api.AssertIsEqual(
+		api.Select(api.IsZero(api.Sub(c.Index, ProvLeaf)), Fr_MerkleRootAt(api, c.Leaf, ProvLeaf, c.Path), c.Root),
+		c.Root)
+	return nil
+}
+
+func solveMerkle(leaf fr.Element, index uint64, path [Depth]fr.Element, root fr.Element) error {
+	return test.IsSolved(&merkleCircuit{}, &merkleCircuit{
+		Leaf: FrVar(leaf), Index: index, Path: PathToFr(path), Root: FrVar(root),
+	}, field)
+}
+
+func TestMerkleRootMatches(t *testing.T) {
+	img := newImg(t, "random")
+	leaves := Leaves(img)
+	tree := NewTree(leaves)
+
+	for i := uint64(0); i <= ProvLeaf; i++ { // every tile leaf and the provenance leaf
+		if err := solveMerkle(leaves[i], i, tree.Path(i), tree.Root()); err != nil {
+			t.Fatalf("leaf %d: in-circuit Merkle root differs from tree root: %v", i, err)
+		}
+	}
+}
+
+func TestWrongMerkleLeafOrIndexRejected(t *testing.T) {
+	img := newImg(t, "random")
+	leaves := Leaves(img)
+	tree := NewTree(leaves)
+
+	// Tile 0's hash with tile 1's index
+	if err := solveMerkle(leaves[0], 1, tree.Path(0), tree.Root()); err == nil {
+		t.Fatal("accepted a leaf under the wrong index")
+	}
+
+	// A tile hash not in the tree
+	other := newImg(t, "random")
+	if err := solveMerkle(TileHash(other.Tiles[0]), 0, tree.Path(0), tree.Root()); err == nil {
+		t.Fatal("accepted a leaf that is not in the tree")
+	}
+}
+
+/* ------------------------------------------ Geometry ------------------------------------------- */
+
+func TestAtMapsCoordinatesToTiles(t *testing.T) {
+	var img Image
+	img.At(W-1, H-1).RGB = [3]uint8{1, 2, 3}
+	if img.Tiles[K-1].Pxls[N2-1].RGB != [3]uint8{1, 2, 3} {
+		t.Fatal("At(W-1, H-1) is not the last pixel of the last tile")
+	}
+	if TX > 1 {
+		img.At(N, 0).RGB = [3]uint8{4, 5, 6} // first pixel of the second tile in row 0
+		if img.Tiles[1].Pxls[0].RGB != [3]uint8{4, 5, 6} {
+			t.Fatal("At(N, 0) is not the first pixel of tile 1")
+		}
 	}
 }
