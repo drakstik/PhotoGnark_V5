@@ -79,7 +79,7 @@ func TestBenchmarkPhotoGnark(t *testing.T) {
 	tVerify := time.Since(start)
 
 	k := time.Duration(image.K)
-	t.Logf("image %dx%d = %d tiles of %dx%d  workers=%d", image.W, image.H, image.K, image.N, image.N, photoproof.ProveWorkers)
+	t.Logf("image %dx%d = %d tiles of %dx%d  workers=%d  backend=%s", image.W, image.H, image.K, image.N, image.N, photoproof.ProveWorkers, photoproof.ProverBackend)
 	t.Logf("per tile: constraints=%d  public=%d  secret=%d  pk=%.2f MB  vk=%d B  proof=%d B",
 		ccs.GetNbConstraints(), ccs.GetNbPublicVariables(), ccs.GetNbSecretVariables(),
 		float64(size(t, pk))/1e6, size(t, vk), size(t, edited.Proof.Tiles[0]))

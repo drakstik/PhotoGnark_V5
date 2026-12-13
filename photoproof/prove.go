@@ -151,7 +151,7 @@ func ProveImage(pk ProverKeys, original image.Image, original_sig []byte,
 					errs[i] = err
 					continue
 				}
-				proof.Tiles[i], errs[i] = groth16.Prove(pk.CCS, pk.ProvingKey, witness)
+				proof.Tiles[i], errs[i] = proveTile(pk.CCS, pk.ProvingKey, witness)
 			}
 		}()
 	}

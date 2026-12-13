@@ -91,6 +91,8 @@ PHOTOGNARK_WORKERS=2 go test ./camera -run TestBenchmarkPhotoGnark -v -count=1 -
 
 `PHOTOGNARK_WORKERS` is the number of tile proofs run at once (default 1).
 
+**GPU proving** (NVIDIA/CUDA only): build with `-tags=icicle`. See [docs/GPU.md](docs/GPU.md) for setting up a rented GPU machine.
+
 ## Results
 
 Groth16 on BN254. PhotoGnark measured on one desktop (AMD Ryzen 7 3700X, 8 cores / 16 threads, 32 GB RAM, CPU only). PhotoProof [1] figures are from its Table II (2016 hardware).
@@ -102,19 +104,20 @@ Groth16 on BN254. PhotoGnark measured on one desktop (AMD Ryzen 7 3700X, 8 cores
 | Constraints | 831,181 | 12,531,999 |
 | Setup (once per camera) | 42 s | 367 s |
 | Prove | 3.1 s | 306 s |
-| Verify | ~1–2 ms per proof, plus hashing the tile | 500 ms |
+| Verify | 6.3 ms (81 tiles verified in parallel: 0.51 s) | 500 ms |
 | Proving key | 185 MB | 2,601 MB |
 | Verifying key | 688 B | 2.7 MB |
 | Proof | 196 B | 2.67 KB |
 
 ### 1152×1152 image (1080 px target, 81 tiles)
 
-| | 1 worker | 2 workers |
-|---|---|---|
-| Prove (contrast edit, all tiles) | 4 min 12 s | 3 min 22 s |
-| Proofs, total | 15.9 KB | 15.9 KB |
+| | 1 worker | 2 workers | 3 workers |
+|---|---|---|---|
+| Prove (contrast edit, all tiles) | 4 min 12 s | 3 min 22 s | 3 min 16 s |
+| Verify (all tiles, in parallel, incl. hashing) | | | 0.51 s |
+| Proofs, total | 15.9 KB | 15.9 KB | 15.9 KB |
 
-Memory stays around the size of one tile proof per worker, so a whole photo proves on an ordinary desktop. Verification (measured at 3.8 s before tiles were verified in parallel) checks 81 proofs and hashes every tile.
+Workers are tile proofs run at once. Beyond 2, the 8-core CPU is saturated. Memory stays around the size of one tile proof per worker, so a whole photo proves on an ordinary desktop.
 
 ### How the 128×128 circuit got smaller
 
