@@ -119,6 +119,19 @@ Groth16 on BN254. PhotoGnark measured on one desktop (AMD Ryzen 7 3700X, 8 cores
 
 Workers are tile proofs run at once. Beyond 2, the 8-core CPU is saturated. Memory stays around the size of one tile proof per worker, so a whole photo proves on an ordinary desktop.
 
+### GPU (NVIDIA A40, rented)
+
+8 tiles of 64×64 on one Runpod machine (NVIDIA A40, 9 vCPUs), CPU and GPU builds of the same code:
+
+| | 1 worker | 2 workers |
+|---|---|---|
+| CPU | 1.59 s per tile | 1.23 s per tile |
+| GPU (ICICLE) | **0.62 s per tile** | 0.63 s per tile |
+
+The GPU is about 2× faster than that machine's CPU. Witness solving and hashing stay on the CPU, which limits the gain, and a second worker adds nothing. A 1080 px photo as 324 tiles of 64 px would take about 3.4 minutes on the A40, similar to the desktop CPU with 128 px tiles.
+
+128×128 tiles crash ICICLE v3.2.2's MSM kernel ("illegal memory access") on both an A40 and an RTX PRO 6000 Blackwell; 64×64 and smaller work. See [docs/GPU.md](docs/GPU.md).
+
 ### How the 128×128 circuit got smaller
 
 | Step | Constraints | Prove |
@@ -135,7 +148,7 @@ These are indicative, not like-for-like:
 ## Status and limitations
 
 - **No recursion yet.** Every proof starts from the signed original, so edits cannot be chained, and an editor needs the original image and its signature. Proof-carrying data (recursive proofs) is the next major step; it also makes provenance budgets meaningful across chains.
-- **Proving time:** a whole 1080 px photo takes minutes on one desktop CPU. Tiles are independent, so more machines or a GPU (Gnark's ICICLE backend, NVIDIA/CUDA only) divide that time.
+- **Proving time:** a whole 1080 px photo takes minutes on one desktop CPU. Tiles are independent, so more machines divide that time. A GPU (Gnark's ICICLE backend, NVIDIA/CUDA only) gives about 2× per tile, but only up to 64 px tiles with ICICLE v3.2.2.
 - **Transformations:** only identity and contrast. Crop, flip, transpose and rotation remain.
 - **Security level:** BN254 gives roughly 100-bit security. BLS12-381 would be stronger.
 - **Trusted setup:** Groth16 needs a per-circuit setup. PLONK would allow a universal one.

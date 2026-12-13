@@ -71,8 +71,9 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	// 7. Swapping two tiles' proofs must fail verification
+	one := uint64(1) // a variable index: a constant 1 would not compile when K == 1
 	swapped := contrasted
-	swapped.Proof.Tiles[0], swapped.Proof.Tiles[1] = swapped.Proof.Tiles[1], swapped.Proof.Tiles[0]
+	swapped.Proof.Tiles[0], swapped.Proof.Tiles[one] = swapped.Proof.Tiles[one], swapped.Proof.Tiles[0]
 	if err := swapped.Verify(); err == nil {
 		t.Fatal("image with swapped tile proofs verified")
 	}

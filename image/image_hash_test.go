@@ -182,7 +182,8 @@ func TestAtMapsCoordinatesToTiles(t *testing.T) {
 	}
 	if TX > 1 {
 		img.At(N, 0).RGB = [3]uint8{4, 5, 6} // first pixel of the second tile in row 0
-		if img.Tiles[1].Pxls[0].RGB != [3]uint8{4, 5, 6} {
+		one := uint64(1)                     // a variable index: a constant 1 would not compile when K == 1
+		if img.Tiles[one].Pxls[0].RGB != [3]uint8{4, 5, 6} {
 			t.Fatal("At(N, 0) is not the first pixel of tile 1")
 		}
 	}

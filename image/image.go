@@ -24,9 +24,11 @@ const P uint64 = 10 // number of provenance slots
 /*
 Merkle tree over the K tile hashes and 1 provenance hash, padded with zero leaves to 2^Depth.
 
-	Depth 7 supports up to 127 tiles (e.g. 9 x 9 = 81 tiles of 128 px for a 1080 px photo).
+	Depth 9 supports up to 511 tiles: a 1080 px photo as 9 x 9 = 81 tiles of 128 px, or as
+	18 x 18 = 324 tiles of 64 px (the largest tile the ICICLE v3.2.2 GPU prover handles).
+	Each extra level costs 2 hashes per tile proof, under 0.5% of a 64 px tile.
 */
-const Depth = 7
+const Depth = 9
 const NbLeaves uint64 = 1 << Depth
 const ProvLeaf uint64 = K // index of the provenance leaf
 

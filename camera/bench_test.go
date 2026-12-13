@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
@@ -65,8 +66,9 @@ func TestBenchmarkPhotoGnark(t *testing.T) {
 	tProveId := time.Since(start)
 
 	// Prove a contrast edit, all tiles
+	ctP := photoproof.Contrast_Tr_Params{Alpha: 320, Beta: -10}
 	start = time.Now()
-	edited, err := photoproof.NewUser().Edit(photo, photoproof.Contrast_Tr{}, photoproof.Contrast_Tr_Params{Alpha: 320, Beta: -10})
+	edited, err := photoproof.NewUser().Edit(photo, photoproof.Contrast_Tr{}, ctP)
 	if err != nil {
 		t.Fatal("prove contrast: ", err)
 	}
@@ -78,6 +80,27 @@ func TestBenchmarkPhotoGnark(t *testing.T) {
 	}
 	tVerify := time.Since(start)
 
+	// Witness solving of one tile alone. It runs on the CPU in every backend,
+	// so it is the part of a proof a GPU cannot speed up.
+	var salt fr.Element
+	if _, err := salt.SetRandom(); err != nil {
+		t.Fatal(err)
+	}
+	assignments, _, err := photoproof.Assignments(photo.Original, photo.Original_Signature, admin.PublicKey.Bytes(),
+		edited.Img, photoproof.Contrast_Tr{}, ctP, salt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	witness, err := frontend.NewWitness(&assignments[0], field)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	if _, err := ccs.Solve(witness); err != nil {
+		t.Fatal("solve: ", err)
+	}
+	tSolve := time.Since(start)
+
 	k := time.Duration(image.K)
 	t.Logf("image %dx%d = %d tiles of %dx%d  workers=%d  backend=%s", image.W, image.H, image.K, image.N, image.N, photoproof.ProveWorkers, photoproof.ProverBackend)
 	t.Logf("per tile: constraints=%d  public=%d  secret=%d  pk=%.2f MB  vk=%d B  proof=%d B",
@@ -87,4 +110,5 @@ func TestBenchmarkPhotoGnark(t *testing.T) {
 	t.Logf("image: prove(identity)=%v  prove(contrast)=%v  verify=%v (incl. hashing)  proofs=%d B",
 		tProveId, tProveCt, tVerify, int64(image.K)*size(t, edited.Proof.Tiles[0]))
 	t.Logf("per tile (average): prove(contrast)=%v  verify=%v", tProveCt/k, tVerify/k)
+	t.Logf("per tile: solve=%v (CPU in every backend; the rest of a proof is curve math a GPU can take)", tSolve)
 }
