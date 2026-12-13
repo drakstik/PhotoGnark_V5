@@ -15,36 +15,42 @@ Started as a final project for CMU 15-799 (Security for Software and Hardware Sy
 
 ## What a proof says
 
-For a shown image `I`, the proof states:
+An image is split into tiles (for a 1080 px photo: 9×9 tiles of 128×128 pixels, 1152×1152 with padding). The camera signs one Merkle root over all tile hashes plus the provenance hash. An edit produces one proof per tile, all sharing a value `Link`. Tile proof *i* states:
 
-> "I know an image `I_in` signed by the camera, such that `I` is the result of exactly one permissible transformation applied to `I_in`."
+> "I know an image signed by the camera whose tile *i*, under one permissible transformation, becomes the tile with hash `Digest_out`, and whose provenance becomes the provenance with hash `ProvDigest_out`. `Link` = H(signed root, random salt, transformation, parameters)."
 
 | Value | Visibility | Notes |
 |---|---|---|
-| `Digest_out` = hash of `I` | public | The verifier computes it from the image it is shown |
+| `TileIndex` | public | Which tile the proof is for |
+| `Digest_out` = hash of output tile | public | The verifier computes it from the image it is shown |
+| `ProvDigest_out` = hash of output provenance | public | Likewise |
+| `Link` | public | Must be identical for every tile of the image |
 | `AdminPK` (camera public key) | public | Part of the verifying keys |
-| `I_in`, `I` pixels | secret | |
-| Camera signature | secret | Checked inside the circuit |
-| Which transformation, its parameters | secret | |
+| Input and output pixels | secret | |
+| Signed Merkle root, its signature, Merkle paths | secret | Checked inside the circuit |
+| Salt, transformation, its parameters | secret | Bound into `Link` |
 
-Because the signature is checked inside the circuit, the original image's hash is never revealed. This restores the zero-knowledge property the paper had to relax (its Section V-F).
+Because the signature is checked inside the circuit and the root is only revealed inside a salted hash, nothing identifies the original. This restores the zero-knowledge property the paper had to relax (its Section V-F). Requiring one `Link` across all tiles stops splicing: tiles from different photos, or from different edits of one photo, cannot be combined.
 
 ## Design
 
 ### Images and hashing (`image/`)
 
-- An image is `N×N` pixels of `[R, G, B]` bytes plus `P` provenance slots.
-- A pixel's location is its index in the array (`i = y*N + x`). It is fixed when the circuit is compiled and is not part of the witness.
+- An image is `TX×TY` tiles of `N×N` pixels of `[R, G, B]` bytes, plus `P` provenance slots for the whole image. `LoadImage` reads a PNG or JPEG and pads it with black.
+- A pixel's location is its index in its tile (`i = y*N + x`). It is fixed when the circuit is compiled and is not part of the witness.
 - **Packing:** 10 pixels (24 bits each, 240 bits total) fit in one BN254 scalar field element. All 10 provenance slots (8-bit name, 16-bit budget) fit in one more element.
-- **Hash:** Poseidon2 (Merkle-Damgard, default BN254 parameters) over the packed elements, computed the same way in circuit (`Fr_ImageHash`) and out of circuit (`ImageHash`). It replaced MiMC because image hashing is ~78% of the circuit, and Poseidon2 costs ~40% less per element.
-- **Range checks:** every channel and provenance name is checked to be 8 bits, and every budget 16 bits, inside the circuit. Without this, `(G, B)` and `(G-1, B+256)` would pack to the same value.
+- **Hash:** Poseidon2 (Merkle-Damgard, default BN254 parameters), computed the same way in circuit and out of circuit. Tile and provenance hashes start with different tags, so neither can pass for the other or for a Merkle node. Poseidon2 replaced MiMC because hashing dominated the circuit, and it costs ~40% less per element.
+- **Merkle tree:** tile hashes, then the provenance hash, padded with zeros to 128 leaves (depth 7, up to 127 tiles). The camera signs the root.
+- **Range checks:** output channels and all provenance fields are range-checked in circuit (8 bits; budgets 16 bits). Without this, `(G, B)` and `(G-1, B+256)` would pack to the same value. Input channels are not: each transformation must constrain the input values it uses (contrast's lookup table does this for free).
 
-### Circuit (`photoproof/photognark.go`)
+### Circuit (`photoproof/photognark.go`), one per tile
 
-1. Hash `Img_in` and `Img_out` (once each).
-2. `hash(Img_out) == Digest_out`.
-3. EdDSA-verify the camera signature on `hash(Img_in)`.
-4. Exactly one transformation flag is set, and that transformation's `Check` returns 1:
+1. Hash the input and output tile and the input and output provenance (once each).
+2. Output hashes equal `Digest_out` and `ProvDigest_out`.
+3. The input tile is leaf `TileIndex`, and the input provenance is the provenance leaf, of the same Merkle root.
+4. EdDSA-verify the camera signature on that root.
+5. `Link` = H(tag, root, salt, every transformation's flag and parameters).
+6. Exactly one transformation flag is set, and that transformation's `Check` returns 1:
    `sum(flag) == 1` and `sum(flag * ok) == 1`.
 
 Every `Check` runs for every proof (circuits have no `if`). A `Check` may *assert* only facts an honest prover can always satisfy, such as parameter ranges. Whether the output matches the input is *returned* as 0/1.
@@ -60,12 +66,12 @@ Originality is proven as the identity transformation from the signed original to
 
 **Provenance budgets** (paper Section V-G): `Provenance[id]` holds transformation `id`'s remaining budget. It is part of the image hash, so the camera's signature covers it. Each contrast edit must lower the contrast budget by exactly 1, and is impossible at 0. All other slots must stay unchanged.
 
-**Adding a transformation:** write the out-of-circuit `Apply`, an `Fr_*` struct with `GetFlag` and `Check`, add a field to `PhotoGnark`, list it in `transformations()`, and set its flag and parameters in `Assignment`.
+**Adding a transformation:** write the out-of-circuit `Apply` (whole image), an `Fr_*` struct with `GetFlag`, `LinkParams` and `Check` (one tile), add a field to `PhotoGnark`, list it in `transformations()`, and set its flag and parameters in `Assignments`. Transformations that move pixels between tiles (rotation, resizing, arbitrary crops) need more design.
 
 ### Keys and proving
 
-- `camera.NewCamera()` compiles the circuit once and runs the Groth16 setup. The compiled circuit is stored in `ProverKeys.CCS`.
-- `photoproof.Prove` builds the witness and proves. `Photograph.Verify()` needs only the image, the proof and the verifying keys.
+- `camera.NewCamera()` compiles the tile circuit once and runs the Groth16 setup. The compiled circuit is stored in `ProverKeys.CCS`.
+- `photoproof.ProveImage` proves all tiles; `ProveWorkers` sets how many tile proofs run at once. `Photograph.Verify()` checks all tiles in parallel and needs only the image, the proofs and the verifying keys.
 
 ## Running
 
@@ -73,41 +79,60 @@ Requires Go 1.24.5 or newer.
 
 ```bash
 go build ./...
-go test ./... -count=1                                       # all tests
-go test ./camera -run TestBenchmarkPhotoGnark -v -count=1    # Table II style numbers
-go run .                                                     # demo: photo, identity edit, contrast edit
+go test ./... -count=1        # all tests (small development image: 2x2 tiles of 8x8)
+go run .                      # demo: photo, identity edit, contrast edit
 ```
 
-Change the image size with `const N` in `image/image.go`.
+Image size is set by `N` (tile side), `TX` and `TY` (tiles across and down) in `image/image.go`. For the 1080 px target use `N = 128`, `TX = TY = 9`, then benchmark:
+
+```bash
+PHOTOGNARK_WORKERS=2 go test ./camera -run TestBenchmarkPhotoGnark -v -count=1 -timeout 120m
+```
+
+`PHOTOGNARK_WORKERS` is the number of tile proofs run at once (default 1).
 
 ## Results
 
-Groth16 on BN254, one local machine. PhotoGnark times are medians of 6 runs (N=16), 3 runs (N=32) and 1 run (N=128). PhotoProof [1] figures are from its Table II.
+Groth16 on BN254. PhotoGnark measured on one desktop (AMD Ryzen 7 3700X, 8 cores / 16 threads, 32 GB RAM, CPU only). PhotoProof [1] figures are from its Table II (2016 hardware).
 
-| N | | Constraints | Setup | Prove (contrast edit) | Verify | Proving key | Verifying key | Proof |
-|---|---|---|---|---|---|---|---|---|
-| 16 | PhotoGnark | 60,674 | 5.0 s | 0.55 s | 4.9 ms | 11.1 MB | 592 B | 196 B |
-| 16 | PhotoProof | 171,815 | 16.9 s | 14.0 s | 90 ms | 144.4 MB | 2.7 MB | 2.67 KB |
-| 32 | PhotoGnark | 178,449 | 17.4 s | 1.64 s | 9.1 ms | 36.2 MB | 592 B | 196 B |
-| 32 | PhotoProof | 706,959 | 32.9 s | 25.2 s | 100 ms | 255.5 MB | 2.7 MB | 2.67 KB |
-| 128 | PhotoGnark | 2,514,823 | 313 s | 25.5 s | 83 ms | 505 MB | 592 B | 196 B |
-| 128 | PhotoProof | 12,531,999 | 367 s | 306 s | 500 ms | 2,601 MB | 2.7 MB | 2.67 KB |
+### 128×128 pixels: one PhotoGnark tile vs PhotoProof's largest image
 
-At N=128: 5× fewer constraints, 12× faster proving, 6× faster verification, a 5× smaller proving key and a 14× smaller proof. Setup (once per camera) is about the same.
+| | PhotoGnark tile | PhotoProof N=128 |
+|---|---|---|
+| Constraints | 831,181 | 12,531,999 |
+| Setup (once per camera) | 42 s | 367 s |
+| Prove | 3.1 s | 306 s |
+| Verify | ~1–2 ms per proof, plus hashing the tile | 500 ms |
+| Proving key | 185 MB | 2,601 MB |
+| Verifying key | 688 B | 2.7 MB |
+| Proof | 196 B | 2.67 KB |
 
-PhotoGnark's verify time includes hashing the image. Its verifying key stays 592 B at any N, because the only public inputs are the output hash and the camera key.
+### 1152×1152 image (1080 px target, 81 tiles)
+
+| | 1 worker | 2 workers |
+|---|---|---|
+| Prove (contrast edit, all tiles) | 4 min 12 s | 3 min 22 s |
+| Proofs, total | 15.9 KB | 15.9 KB |
+
+Memory stays around the size of one tile proof per worker, so a whole photo proves on an ordinary desktop. Verification (measured at 3.8 s before tiles were verified in parallel) checks 81 proofs and hashes every tile.
+
+### How the 128×128 circuit got smaller
+
+| Step | Constraints | Prove |
+|---|---|---|
+| Pixels bound to the hash, single image (laptop) | 2,514,823 | 25.5 s |
+| Packed provenance, contrast lookup table, packed comparisons (PC) | 1,396,286 | 8.4 s |
+| Poseidon2 instead of MiMC, newer Gnark (PC) | 923,229 | 3.1 s |
+| Tiles: no input range checks, plus Merkle paths and Link (PC) | 831,181 | 3.1 s |
 
 These are indicative, not like-for-like:
 - PhotoProof's circuit also supports crop, flip, transpose and rotation, and uses recursive proofs (PCD); PhotoGnark currently has identity and contrast, without recursion.
-- The machines differ (PhotoProof's prototype ran on 2016 hardware).
-- Timings vary between runs on a busy machine (for N=16, prove ranged 0.26–0.57 s).
-
-For large N, raise Go's default 10-minute test timeout:
-`go test ./camera -run TestBenchmarkPhotoGnark -v -count=1 -timeout 60m`
+- The machines differ.
 
 ## Status and limitations
 
 - **No recursion yet.** Every proof starts from the signed original, so edits cannot be chained, and an editor needs the original image and its signature. Proof-carrying data (recursive proofs) is the next major step; it also makes provenance budgets meaningful across chains.
+- **Proving time:** a whole 1080 px photo takes minutes on one desktop CPU. Tiles are independent, so more machines or a GPU (Gnark's ICICLE backend, NVIDIA/CUDA only) divide that time.
 - **Transformations:** only identity and contrast. Crop, flip, transpose and rotation remain.
 - **Security level:** BN254 gives roughly 100-bit security. BLS12-381 would be stronger.
 - **Trusted setup:** Groth16 needs a per-circuit setup. PLONK would allow a universal one.
@@ -119,7 +144,7 @@ For large N, raise Go's default 10-minute test timeout:
 | V1 | One circuit and key pair per transformation; image JSON-encoded into one field element; proof shipped with its public witness; viewer later recreated the witness | Verifiers must rebuild public inputs themselves. One circuit per transformation reveals which edit was made. |
 | V3 | Single circuit; each channel and location hashed as its own field element; `api.Select` between "original" and "edited" cases | Hashing every value separately is sound but costly. `api.Select` does not skip assertions. |
 | V4 | Hash and signature examples; in-circuit pixels without locations; pixels packed into one big integer | Locations need not be in the witness. One big integer silently overflows the field. |
-| V5 | Single universal circuit, packed and range-checked Poseidon2 hash, in-circuit signature, only the output hash public, flag-sum selection, provenance budgets | |
+| V5 | Universal tile circuit, packed and range-checked Poseidon2 hash, Merkle-root signing checked in circuit, only output hashes and a salted Link public, flag-sum selection, provenance budgets | Proving cost is set by tile size, not image size. |
 
 ## Bibliography
 
