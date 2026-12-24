@@ -32,14 +32,16 @@ type PhotoGnark struct {
 	AdminPK        eddsa.PublicKey   `gnark:",public"` // camera key
 
 	// Secret
-	Tile_in   image.Fr_Tile                  `gnark:",secret"`
-	Tile_out  image.Fr_Tile                  `gnark:",secret"`
-	Prov_in   [image.P]image.Fr_Provenance   `gnark:",secret"`
-	Prov_out  [image.P]image.Fr_Provenance   `gnark:",secret"`
-	Path_tile [image.Depth]frontend.Variable `gnark:",secret"` // Merkle path of tile TileIndex
-	Path_prov [image.Depth]frontend.Variable `gnark:",secret"` // Merkle path of the provenance leaf
-	Sig_root  eddsa.Signature                `gnark:",secret"` // camera signature over the root
-	Salt      frontend.Variable              `gnark:",secret"` // random per edit, hides Link's contents
+	Tile_in image.Fr_Tile `gnark:",secret"`
+	// The output tile, already packed (10 pixels per element). The circuit never needs
+	// its separate channels, and leaving them out makes proofs faster.
+	Tile_out  [image.NbPxlElems]frontend.Variable `gnark:",secret"`
+	Prov_in   [image.P]image.Fr_Provenance        `gnark:",secret"`
+	Prov_out  [image.P]image.Fr_Provenance        `gnark:",secret"`
+	Path_tile [image.Depth]frontend.Variable      `gnark:",secret"` // Merkle path of tile TileIndex
+	Path_prov [image.Depth]frontend.Variable      `gnark:",secret"` // Merkle path of the provenance leaf
+	Sig_root  eddsa.Signature                     `gnark:",secret"` // camera signature over the root
+	Salt      frontend.Variable                   `gnark:",secret"` // random per edit, hides Link's contents
 
 	/* Permissible transformations. Exactly one must have Flag = 1. */
 	Identity Fr_Identity_Tr `gnark:",secret"`
@@ -48,9 +50,9 @@ type PhotoGnark struct {
 
 func (circuit *PhotoGnark) Define(api frontend.API) error {
 	// 1. Hash the tiles and provenances once each.
-	//    Input tile channels are not range-checked here; see Fr_Transformation.Check.
-	hIn := image.Fr_TileHash(api, &circuit.Tile_in, false)
-	hOut := image.Fr_TileHash(api, &circuit.Tile_out, true)
+	//    Tile channels are not range-checked here; see Fr_Transformation.Check.
+	hIn := image.Fr_TileHash(api, image.Fr_PackTile(api, &circuit.Tile_in))
+	hOut := image.Fr_TileHash(api, circuit.Tile_out[:])
 	pIn := image.Fr_ProvHash(api, &circuit.Prov_in)
 	pOut := image.Fr_ProvHash(api, &circuit.Prov_out)
 
@@ -70,7 +72,7 @@ func (circuit *PhotoGnark) Define(api frontend.API) error {
 
 	// 6. Exactly one permissible transformation turns the inputs into the outputs
 	Check_Transformation(api, circuit, Fr_Step{
-		TileIn: &circuit.Tile_in, TileOut: &circuit.Tile_out,
+		TileIn: &circuit.Tile_in, PackedOut: circuit.Tile_out[:],
 		ProvIn: &circuit.Prov_in, ProvOut: &circuit.Prov_out,
 		HIn: hIn, HOut: hOut, PIn: pIn, POut: pOut,
 	})

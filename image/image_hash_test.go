@@ -29,7 +29,7 @@ type tileCircuit struct {
 }
 
 func (c *tileCircuit) Define(api frontend.API) error {
-	api.AssertIsEqual(Fr_TileHash(api, &c.Tile, true), c.Digest)
+	api.AssertIsEqual(Fr_TileHash(api, Fr_PackTile(api, &c.Tile)), c.Digest)
 	return nil
 }
 
@@ -63,17 +63,28 @@ func TestOnePixelChangeDetected(t *testing.T) {
 	}
 }
 
-// (G, B) -> (G-1, B+256) packs to the same value. The 8-bit range check must reject it.
-func TestOutOfRangeChannelRejected(t *testing.T) {
-	img := newImg(t, "white") // G = 255, so G-1 is valid
+// Each of the sponge's 16 state elements must reach the digest, including the last,
+// partly filled block, and swapping two blocks must change it.
+func TestSpongeCoversEveryPixel(t *testing.T) {
+	img := newImg(t, "random")
 	digest := TileHash(img.Tiles[0])
+	for i := range img.Tiles[0].Pxls {
+		edited := img.Tiles[0]
+		edited.Pxls[i].RGB[0] ^= 1
+		if TileHash(edited) == digest {
+			t.Fatalf("pixel %d does not affect the hash", i)
+		}
+	}
+}
 
-	fake := TileToFr(img.Tiles[0])
-	fake.Pxls[0].RGB[1] = 254
-	fake.Pxls[0].RGB[2] = 255 + 256
-
-	if err := solveTile(fake, digest); err == nil {
-		t.Fatal("circuit accepted a pixel channel > 255 (packing collision)")
+// Leaves are hashed in parallel: the result must equal hashing them one by one.
+func TestLeavesMatchTileHash(t *testing.T) {
+	img := newImg(t, "random")
+	leaves := Leaves(img)
+	for i := uint64(0); i < K; i++ {
+		if leaves[i] != TileHash(img.Tiles[i]) {
+			t.Fatalf("leaf %d differs", i)
+		}
 	}
 }
 
@@ -175,7 +186,7 @@ func TestWrongMerkleLeafOrIndexRejected(t *testing.T) {
 /* ------------------------------------------ Geometry ------------------------------------------- */
 
 func TestAtMapsCoordinatesToTiles(t *testing.T) {
-	var img Image
+	img := Blank()
 	img.At(W-1, H-1).RGB = [3]uint8{1, 2, 3}
 	if img.Tiles[K-1].Pxls[N2-1].RGB != [3]uint8{1, 2, 3} {
 		t.Fatal("At(W-1, H-1) is not the last pixel of the last tile")

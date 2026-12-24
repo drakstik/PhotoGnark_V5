@@ -29,7 +29,7 @@ About 2× faster on the GPU; the CPU-side work (witness solving, hashing) limits
 
 ## 1. Rent a machine
 
-- **GPU:** an A40, RTX A6000 or L40S (Ampere/Ada). One GPU: PhotoGnark uses device 0 only. A tile's proving key is under 200 MB, so GPU memory is not a constraint.
+- **GPU:** an A40, RTX A6000 or L40S (Ampere/Ada). One GPU: PhotoGnark uses device 0 only. A tile's proving key is about 60 MB, so GPU memory is not a constraint.
 - **CPU and RAM:** at least 8 vCPUs and 32 GB RAM. Parts of each proof (witness solving) stay on the CPU.
 - **Template:** one with the CUDA *development* tools (`nvcc`), e.g. a "CUDA … devel, Ubuntu 24.04" image or a PyTorch template.
 - **Disk:** about 30 GB. **Time:** about 1.5 hours including the ICICLE build.
@@ -95,15 +95,13 @@ go test -tags=icicle ./... -count=1              # GPU build, small image: proof
 Save each run to a file, so crashes are readable:
 
 ```bash
-sed -i 's/^const N uint64 = .*/const N uint64 = 64/; s/^const TX.*/const TX uint64 = 18    \/\/ tiles across/; s/^const TY.*/const TY uint64 = 18    \/\/ tiles down/' image/image.go
-
-PHOTOGNARK_WORKERS=1 go test -tags=icicle ./camera -run TestBenchmarkPhotoGnark -v -count=1 -timeout 120m > ~/gpu1.log 2>&1; grep bench_test ~/gpu1.log
-PHOTOGNARK_WORKERS=2 go test -tags=icicle ./camera -run TestBenchmarkPhotoGnark -v -count=1 -timeout 120m > ~/gpu2.log 2>&1; grep bench_test ~/gpu2.log
-PHOTOGNARK_WORKERS=2 go test ./camera -run TestBenchmarkPhotoGnark -v -count=1 -timeout 120m > ~/cpu2.log 2>&1; grep bench_test ~/cpu2.log
+scripts/bench.sh -g -s photo1080 -w 1,2     # GPU, 128 px tiles: crashed before the wide hash, worth retrying
+scripts/bench.sh -g -s gpu64 -w 1,2         # GPU, 64 px tiles: the size known to work
+scripts/bench.sh -s photo1080 -w 1,2        # CPU of the same machine
 ```
 
-If a run prints nothing, look for the error: `grep -n -B4 'reported there\|panic' ~/gpu1.log | head -20`.
+Why retry 128 px: since the wide hash, a 128 px tile has 247,850 constraints. That is the size class (2^18) of the old 64 px tiles, which worked. If it still crashes, use `gpu64`.
 
-Compare `prove(contrast)`: the first GPU proof (`prove(identity)`) also converts and uploads the proving key. With 2 workers, one tile's CPU work can overlap another tile's GPU work.
+Compare the `RESULT` lines. The benchmark proves one tile first, so converting and uploading the proving key is not counted. With 2 workers, one tile's CPU work can overlap another tile's GPU work.
 
 Copy the `bench_test` lines, then stop and delete the pod.

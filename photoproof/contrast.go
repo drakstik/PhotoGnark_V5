@@ -76,7 +76,11 @@ func (tr Contrast_Tr) Apply(img image.Image, params Parameters) (image.Image, er
 		return image.Image{}, errors.New("contrast: budget used up")
 	}
 
-	out := img // arrays are copied by value
+	if err := img.CheckSize(); err != nil {
+		return image.Image{}, err
+	}
+
+	out := img.Clone()
 	for t := range out.Tiles {
 		for i := range out.Tiles[t].Pxls {
 			for c := 0; c < 3; c++ {
@@ -162,13 +166,12 @@ func (tr Fr_Contrast_Tr) Check(api frontend.API, s Fr_Step) frontend.Variable {
 	// 2. Pixels: expected output channels = table[input channel]
 	expected := table.Lookup(image.Fr_TileChannels(s.TileIn)...)
 
-	// Compare 10 pixels at a time. Expected channels are 8-bit table values and output
-	// channels are range-checked, so equal packed values <=> equal channels.
+	// Compare 10 pixels at a time. Expected channels are table values clamped to
+	// 0..255, so equal packed values <=> the output is exactly the expected pixels.
 	expPacked := image.Fr_PackChannels(api, expected)
-	outPacked := image.Fr_PackChannels(api, image.Fr_TileChannels(s.TileOut))
 	oks := make([]frontend.Variable, 0, image.NbPxlElems+1)
 	for e := range expPacked {
-		oks = append(oks, api.IsZero(api.Sub(outPacked[e], expPacked[e])))
+		oks = append(oks, api.IsZero(api.Sub(s.PackedOut[e], expPacked[e])))
 	}
 
 	// 3. Provenance: every slot unchanged, except the contrast budget which drops by 1.
@@ -185,7 +188,7 @@ func (tr Fr_Contrast_Tr) Check(api frontend.API, s Fr_Step) frontend.Variable {
 	return api.Mul(allOnes(api, oks), budgetLeft)
 }
 
-// Expected output of one channel x (already range-checked to 8 bits by the image hash).
+// Expected output of one channel value x, a constant 0..255. Always returns 0..255.
 func contrastChannel(api frontend.API, rc frontend.Rangechecker, x, alpha, betaShift frontend.Variable) frontend.Variable {
 	// t = Alpha · x < 2^24
 	t := api.Mul(alpha, x)

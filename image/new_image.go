@@ -20,7 +20,7 @@ func (img *Image) setCameraProvenance() {
 // Returns a new W x H image.
 // flags: "black", "white", "random"
 func NewImage(flag string) (Image, error) {
-	var img Image
+	img := Blank()
 	for t := range img.Tiles {
 		for i := range img.Tiles[t].Pxls {
 			var rgb [3]uint8
@@ -62,7 +62,7 @@ func LoadImage(path string) (Image, error) {
 		return Image{}, fmt.Errorf("LoadImage: %dx%d is larger than %dx%d (set N, TX, TY in image.go)", b.Dx(), b.Dy(), W, H)
 	}
 
-	var img Image // black padding by default
+	img := Blank() // black padding by default
 	for y := 0; y < b.Dy(); y++ {
 		for x := 0; x < b.Dx(); x++ {
 			r, g, bl, _ := src.At(b.Min.X+x, b.Min.Y+y).RGBA() // 16-bit channels

@@ -24,8 +24,18 @@ type VerifierKeys struct {
 type Photograph struct {
 	/* Shared with viewers: enough to verify */
 	Img           image.Image // the image being shown
-	Proof         ImageProof  // one proof per tile, proving Img is authentic
 	VerifyingKeys VerifierKeys
+
+	// Exactly one of these two is set.
+	//
+	// An untouched original carries the camera's signature. There is nothing to hide,
+	// so no zero-knowledge proof is needed: signing and checking take milliseconds.
+	// An edited photo carries one proof per tile, which hides the original.
+	//
+	// To show an original WITHOUT revealing which signed photo it is, apply the
+	// identity edit: its proofs can't be linked to the camera's signature.
+	CameraSignature []byte
+	Proof           *ImageProof
 
 	/* Prover-only: needed to create a new proof, never needed to verify.
 	   Until recursion is added, every proof starts from the signed original,

@@ -22,7 +22,8 @@ type Transformation interface {
 // What one tile proof sees: the input and output tile, the image's input and
 // output provenance, and their already-computed hashes.
 type Fr_Step struct {
-	TileIn, TileOut *image.Fr_Tile
+	TileIn          *image.Fr_Tile
+	PackedOut       []frontend.Variable // output tile, 10 pixels per element (like image.PackTile)
 	ProvIn, ProvOut *[image.P]image.Fr_Provenance
 	HIn, HOut       frontend.Variable // tile hashes
 	PIn, POut       frontend.Variable // provenance hashes
@@ -43,9 +44,17 @@ type Fr_Transformation interface {
 	// (e.g. range checks on its own parameters and helper values).
 	// Whether the output matches the input must be RETURNED as 0/1, never asserted.
 	//
-	// Input tile channels are NOT range-checked by the circuit: a Check that uses
-	// input channel values must constrain them to 8 bits itself (a 256-entry
-	// lookup table does this for free). A Check that only compares hashes need not.
+	// SOUNDNESS RULE. The circuit does not range-check any tile channel. A Check may
+	// return 1 only if both of these hold:
+	//
+	//  1. the input channels it uses are 8 bits (a 256-entry lookup table proves
+	//     this for free);
+	//  2. PackedOut equals a packing of values that are proven to be 8 bits, or the
+	//     output hash equals the hash of the camera-signed input tile.
+	//
+	// Otherwise two different sets of "channels" could pack to the same element,
+	// e.g. (G, B) and (G-1, B+256). Contrast compares PackedOut with packed table
+	// entries that are clamped to 0..255; identity compares hashes.
 	Check(api frontend.API, s Fr_Step) frontend.Variable
 }
 

@@ -24,7 +24,7 @@ func (user User) Edit(photo_in Photograph, tr Transformation, params Parameters)
 
 	return Photograph{
 		Img:                img_out,
-		Proof:              proof,
+		Proof:              &proof,
 		VerifyingKeys:      photo_in.VerifyingKeys,
 		ProvingKeys:        photo_in.ProvingKeys,
 		Original:           photo_in.Original,

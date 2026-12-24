@@ -39,9 +39,9 @@ Because the signature is checked inside the circuit and the root is only reveale
 - An image is `TX×TY` tiles of `N×N` pixels of `[R, G, B]` bytes, plus `P` provenance slots for the whole image. `LoadImage` reads a PNG or JPEG and pads it with black.
 - A pixel's location is its index in its tile (`i = y*N + x`). It is fixed when the circuit is compiled and is not part of the witness.
 - **Packing:** 10 pixels (24 bits each, 240 bits total) fit in one BN254 scalar field element. All 10 provenance slots (8-bit name, 16-bit budget) fit in one more element.
-- **Hash:** Poseidon2 (Merkle-Damgard, default BN254 parameters), computed the same way in circuit and out of circuit. Tile and provenance hashes start with different tags, so neither can pass for the other or for a Merkle node. Poseidon2 replaced MiMC because hashing dominated the circuit, and it costs ~40% less per element.
-- **Merkle tree:** tile hashes, then the provenance hash, padded with zeros to 128 leaves (depth 7, up to 127 tiles). The camera signs the root.
-- **Range checks:** output channels and all provenance fields are range-checked in circuit (8 bits; budgets 16 bits). Without this, `(G, B)` and `(G-1, B+256)` would pack to the same value. Input channels are not: each transformation must constrain the input values it uses (contrast's lookup table does this for free).
+- **Hash:** Poseidon2, computed the same way in circuit and out of circuit. Tiles use a wide sponge (16 state elements, 15 absorbed at a time), which costs about 5× fewer constraints per pixel than the narrow, 2-element hash used for everything else. Gnark ships the BN254 parameters for both. Tile and provenance hashes start from different tags, so neither can pass for the other or for a Merkle node.
+- **Merkle tree:** tile hashes, then the provenance hash, padded with zeros to 1024 leaves (depth 10, up to 1023 tiles; a 12-megapixel photo needs 768). The camera signs the root.
+- **8-bit channels:** without a check, `(G, B)` and `(G-1, B+256)` would pack to the same value. Provenance fields are range-checked in circuit. Tile channels are not: each transformation must guarantee them, on both sides. Contrast does it for free: its 256-entry lookup table only accepts 8-bit inputs, and the packed output must equal packed table entries, which are clamped to 0..255. Identity compares the output hash with the signed input hash. The output tile enters the circuit already packed. See the soundness rule on `Fr_Transformation`.
 
 ### Circuit (`photoproof/photognark.go`), one per tile
 
@@ -62,7 +62,7 @@ Every `Check` runs for every proof (circuits have no `if`). A `Check` may *asser
 | Identity | output = input (equal hashes) | none |
 | Contrast/brightness | `y = clamp(floor(Alpha·x/256) + β, 0, 255)`, `α = Alpha/256 ∈ [0, 256)`, `β ∈ [-255, 255]` (paper Section V-E). In circuit: computed once for all 256 channel values into a lookup table; each channel is one lookup | 3 per original; each edit spends 1 |
 
-Originality is proven as the identity transformation from the signed original to itself.
+An untouched original needs no proof: the camera's signature is enough, and takes milliseconds. To show an original without revealing *which* signed photo it is, apply the identity edit.
 
 **Provenance budgets** (paper Section V-G): `Provenance[id]` holds transformation `id`'s remaining budget. It is part of the image hash, so the camera's signature covers it. Each contrast edit must lower the contrast budget by exactly 1, and is impossible at 0. All other slots must stay unchanged.
 
@@ -79,21 +79,18 @@ Requires Go 1.24.5 or newer.
 
 ```bash
 go build ./...
-go test ./... -count=1        # all tests (small development image: 2x2 tiles of 8x8)
+go test ./... -count=1        # all tests (small development image: 2x2 tiles of 16x16)
 go run .                      # demo: photo, identity edit, contrast edit
+scripts/bench.sh              # all tests, then a timed 1080 px photo
 ```
 
-Image size is set by `N` (tile side), `TX` and `TY` (tiles across and down) in `image/image.go`. For the 1080 px target use `N = 128`, `TX = TY = 9`, then benchmark:
-
-```bash
-PHOTOGNARK_WORKERS=2 go test ./camera -run TestBenchmarkPhotoGnark -v -count=1 -timeout 120m
-```
-
-`PHOTOGNARK_WORKERS` is the number of tile proofs run at once (default 1).
+The image size is a build tag (`image/size_*.go`): none for the small test image, `-tags=photo1080`, `-tags=photo12mp`, or `-tags=gpu64` (1080 px as 64 px tiles). `scripts/bench.sh -h` lists its options; `ProveWorkers` (`PHOTOGNARK_WORKERS` in the benchmark) is the number of tiles proven at once.
 
 **GPU proving** (NVIDIA/CUDA only): build with `-tags=icicle`. See [docs/GPU.md](docs/GPU.md) for setting up a rented GPU machine.
 
 ## Results
+
+> The tables below were measured **before** the wide hash (Dec 2026). The current circuit has 247,850 constraints per 128×128 tile instead of 831,181, and a 61 MB proving key instead of 185 MB. On a 2-core cloud machine that made a tile proof about 3× faster with a third of the memory. Run `scripts/bench.sh` for this machine's numbers.
 
 Groth16 on BN254. PhotoGnark measured on one desktop (AMD Ryzen 7 3700X, 8 cores / 16 threads, 32 GB RAM, CPU only). PhotoProof [1] figures are from its Table II (2016 hardware).
 
@@ -140,6 +137,7 @@ The GPU is about 2× faster than that machine's CPU. Witness solving and hashing
 | Packed provenance, contrast lookup table, packed comparisons (PC) | 1,396,286 | 8.4 s |
 | Poseidon2 instead of MiMC, newer Gnark (PC) | 923,229 | 3.1 s |
 | Tiles: no input range checks, plus Merkle paths and Link (PC) | 831,181 | 3.1 s |
+| Wide sponge for tiles, packed output without range checks | 247,850 | not yet measured on the PC |
 
 These are indicative, not like-for-like:
 - PhotoProof's circuit also supports crop, flip, transpose and rotation, and uses recursive proofs (PCD); PhotoGnark currently has identity and contrast, without recursion.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/test"
 	"github.com/drakstik/PhotoGnark_V5/image"
 )
@@ -44,10 +45,14 @@ func randomSalt(t *testing.T) fr.Element {
 
 // Assignments of every tile for original --tr--> out.
 func assignAll(t *testing.T, admin User, original image.Image, sig []byte, out image.Image,
-	tr Transformation, params Parameters) [image.K]PhotoGnark {
-	all, _, err := Assignments(original, sig, admin.PublicKey.Bytes(), out, tr, params, randomSalt(t))
+	tr Transformation, params Parameters) []PhotoGnark {
+	edit, err := NewEditWitness(&original, sig, admin.PublicKey.Bytes(), &out, tr, params, randomSalt(t))
 	if err != nil {
 		t.Fatal(err)
+	}
+	all := make([]PhotoGnark, image.K)
+	for i := range all {
+		all[i] = *edit.Tile(uint64(i))
 	}
 	return all
 }
@@ -170,7 +175,7 @@ func TestWrongLinkRejected(t *testing.T) {
 // "Identity" claimed, but the output tile differs from the original
 func TestEditedTileRejected(t *testing.T) {
 	admin, img, sig := signedImage(t, "random", image.ContrastBudget)
-	edited := img
+	edited := img.Clone()
 	edited.Tiles[image.K-1].Pxls[3].RGB[1] ^= 1
 
 	if err := solve(assignLast(t, admin, img, sig, edited, id, idP)); err == nil {
@@ -198,6 +203,79 @@ func TestNonBooleanFlagRejected(t *testing.T) {
 	if err := solve(a); err == nil {
 		t.Fatal("accepted a non-boolean transformation flag")
 	}
+}
+
+/* --------------------------------------- 8-bit soundness --------------------------------------- */
+
+// The circuit range-checks no tile channel itself (see Fr_Transformation). These two
+// tests keep that safe.
+
+// (G, B) -> (G-1, B+256) packs to the same element, so the input hash and the Merkle
+// path still match. The lookup table must refuse the 9-bit channel.
+func TestOversizedInputChannelRejected(t *testing.T) {
+	admin := NewUser()
+	img, _ := image.NewImage("white") // G = 255, so G-1 is valid
+	sig, err := admin.Sign(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		out  image.Image
+		tr   Transformation
+		p    Parameters
+	}{{"identity", img, id, idP}, {"contrast", mustApply(t, ct, img, ctP), ct, ctP}} {
+		a := assignLast(t, admin, img, sig, c.out, c.tr, c.p)
+		a.Tile_in.Pxls[0].RGB[1] = 254
+		a.Tile_in.Pxls[0].RGB[2] = 255 + 256
+		if err := solve(a); err == nil {
+			t.Fatalf("%s: accepted an input channel > 255", c.name)
+		}
+	}
+}
+
+// An output element that is no packing of 8-bit channels at all, with a digest computed
+// honestly from it. Nothing but the transformation's own check can refuse this.
+func TestForgedPackedOutputRejected(t *testing.T) {
+	admin, img, sig := signedImage(t, "random", image.ContrastBudget)
+	for _, c := range []struct {
+		name string
+		out  image.Image
+		tr   Transformation
+		p    Parameters
+	}{{"identity", img, id, idP}, {"contrast", mustApply(t, ct, img, ctP), ct, ctP}} {
+		a := assignLast(t, admin, img, sig, c.out, c.tr, c.p)
+		a.Tile_out[0] = new(big.Int).Lsh(big.NewInt(1), 250)
+		a.Digest_out = forgedDigest(t, a.Tile_out)
+		if err := solve(a); err == nil {
+			t.Fatalf("%s: accepted a forged output", c.name)
+		}
+	}
+}
+
+// Hash of arbitrary packed values, found by asking the circuit's own hash.
+type digestCircuit struct {
+	Packed [image.NbPxlElems]frontend.Variable
+}
+
+var lastDigest *big.Int
+
+func (c *digestCircuit) Define(api frontend.API) error {
+	_, err := api.Compiler().NewHint(captureHint, 1, image.Fr_TileHash(api, c.Packed[:]))
+	return err
+}
+
+func captureHint(_ *big.Int, in, out []*big.Int) error {
+	lastDigest = new(big.Int).Set(in[0])
+	out[0].SetUint64(0)
+	return nil
+}
+
+func forgedDigest(t *testing.T, packed [image.NbPxlElems]frontend.Variable) *big.Int {
+	if err := test.IsSolved(&digestCircuit{}, &digestCircuit{Packed: packed}, ecc.BN254.ScalarField()); err != nil {
+		t.Fatal(err)
+	}
+	return lastDigest
 }
 
 /* ------------------------------------------- Contrast ------------------------------------------ */
@@ -289,7 +367,7 @@ func TestContrastNoBudgetRejected(t *testing.T) {
 	}
 
 	// Build the output by hand: correct pixels, budget left at 0
-	withBudget := img
+	withBudget := img // shares pixels; only the provenance changes
 	withBudget.Provenance[image.TrContrast].Tr_Bound = 1
 	out := mustApply(t, ct, withBudget, ctP) // bound 1 -> 0
 

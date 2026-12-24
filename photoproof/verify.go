@@ -1,11 +1,13 @@
 package photoproof
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
 
 	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark-crypto/hash"
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/signature/eddsa"
@@ -19,6 +21,10 @@ import (
 // hash of the provenance it sees, and the same Link, so all tiles must come from
 // one signed original and one edit. Tiles are verified in parallel.
 func VerifyImage(img image.Image, proof ImageProof, vk VerifierKeys) error {
+	if err := img.CheckSize(); err != nil {
+		return err
+	}
+
 	var pk eddsa.PublicKey
 	pk.Assign(1, vk.Original_PublicKey.Bytes())
 
@@ -74,7 +80,32 @@ func verifyTile(img *image.Image, proof *ImageProof, vk *VerifierKeys, pk eddsa.
 	return groth16.Verify(proof.Tiles[i], vk.VerifyingKey, publicWitness)
 }
 
-// Verifies a Photograph.
+// Verifies that img is exactly what the camera signed.
+func VerifyOriginal(img image.Image, signature []byte, vk VerifierKeys) error {
+	if err := img.CheckSize(); err != nil {
+		return err
+	}
+	root := image.ImageTree(img).Root()
+	ok, err := vk.Original_PublicKey.Verify(signature, root.Marshal(), hash.MIMC_BN254.New())
+	if err != nil {
+		return fmt.Errorf("camera signature: %w", err)
+	}
+	if !ok {
+		return errors.New("the camera did not sign this image")
+	}
+	return nil
+}
+
+// Verifies a Photograph: an original by its signature, an edited photo by its proofs.
 func (photo Photograph) Verify() error {
-	return VerifyImage(photo.Img, photo.Proof, photo.VerifyingKeys)
+	switch {
+	case photo.Proof != nil && photo.CameraSignature != nil:
+		return errors.New("photograph has both a signature and a proof")
+	case photo.Proof != nil:
+		return VerifyImage(photo.Img, *photo.Proof, photo.VerifyingKeys)
+	case photo.CameraSignature != nil:
+		return VerifyOriginal(photo.Img, photo.CameraSignature, photo.VerifyingKeys)
+	default:
+		return errors.New("photograph has neither a signature nor a proof")
+	}
 }

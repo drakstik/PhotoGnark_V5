@@ -48,5 +48,8 @@ func (user User) SignRoot(root fr.Element) ([]byte, error) {
 
 // Signs an image as a camera: signs the Merkle root of its tiles and provenance.
 func (user User) Sign(img image.Image) ([]byte, error) {
+	if err := img.CheckSize(); err != nil {
+		return nil, err
+	}
 	return user.SignRoot(image.ImageTree(img).Root())
 }

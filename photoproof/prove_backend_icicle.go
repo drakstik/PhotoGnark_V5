@@ -38,7 +38,7 @@ func gpuKey(pk groth16.ProvingKey) (groth16.ProvingKey, error) {
 
 // Proves one tile on the GPU. The proof is a standard Groth16 proof:
 // it verifies with the normal (CPU) verifier.
-func proveTile(ccs constraint.ConstraintSystem, pk groth16.ProvingKey, w witness.Witness) (groth16.Proof, error) {
+func ProveTile(ccs constraint.ConstraintSystem, pk groth16.ProvingKey, w witness.Witness) (groth16.Proof, error) {
 	k, err := gpuKey(pk)
 	if err != nil {
 		return nil, err

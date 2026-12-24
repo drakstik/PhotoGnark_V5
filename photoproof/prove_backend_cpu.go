@@ -12,6 +12,6 @@ import (
 const ProverBackend = "cpu"
 
 // Proves one tile on the CPU.
-func proveTile(ccs constraint.ConstraintSystem, pk groth16.ProvingKey, w witness.Witness) (groth16.Proof, error) {
+func ProveTile(ccs constraint.ConstraintSystem, pk groth16.ProvingKey, w witness.Witness) (groth16.Proof, error) {
 	return groth16.Prove(ccs, pk, w)
 }

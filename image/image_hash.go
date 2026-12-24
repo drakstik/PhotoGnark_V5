@@ -2,33 +2,41 @@ package image
 
 import (
 	"math/big"
+	"runtime"
+	"sync"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	out_poseidon2 "github.com/consensys/gnark-crypto/ecc/bn254/fr/poseidon2"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/hash/poseidon2"
+	perm_poseidon2 "github.com/consensys/gnark/std/permutation/poseidon2"
 	"github.com/consensys/gnark/std/rangecheck"
 )
 
 /* ------------------------------------------- Hashing ------------------------------------------------
 
-Hash: Poseidon2 (Merkle-Damgard, default BN254 parameters) over BN254 field elements,
-computed identically in circuit (Fr_*) and out of circuit.
+Hash: Poseidon2 over BN254 field elements, computed identically in circuit (Fr_*)
+and out of circuit. Two forms, both with Gnark's own BN254 parameters:
 
-Tile hash:        H(TagTile, packed pixels...)       10 pixels of 24 bits per element
+	wide sponge   tiles only. State of 16 elements, absorbs 15 at a time (150 pixels).
+	              In the circuit it costs about 5x less per pixel than the narrow hash.
+	narrow hash   everything else (2 elements in, 1 out; Merkle-Damgard).
+
+Tile hash:        wide sponge over the packed pixels, 10 pixels of 24 bits per element
 Provenance hash:  H(TagProv, packed provenance)      10 slots of 24 bits in one element
 Merkle node:      H(left, right)
 Merkle root:      over K tile hashes, the provenance hash at leaf ProvLeaf, zero padding.
                   This root is what the camera signs.
 
-The tags keep the kinds of hash apart: a tile hash can never pass for a provenance
-hash or a Merkle node, and vice versa.
+The sponge starts from (tag, number of elements) in its capacity element, which inputs
+never touch directly. All tiles have the same length, so no padding is needed. One
+capacity element of 254 bits gives about 127-bit collision resistance.
 
 Packing is injective only if every packed value fits its width (channels 8 bits,
-names 8 bits, bounds 16 bits). Out of circuit, Go's uint8/uint16 types guarantee
-it. In circuit, output tiles and all provenances are range-checked here; input
-tiles are not, so each transformation must constrain the input channels it uses
-(contrast does, through its lookup table; identity only compares hashes).
+names 8 bits, bounds 16 bits). Out of circuit, Go's uint8/uint16 types guarantee it.
+In circuit, all provenances are range-checked here. Tiles are not: each transformation
+must make sure that input and output tiles are made of 8-bit channels, see
+Fr_Transformation in the photoproof package.
 ------------------------------------------------------------------------------------------------------ */
 
 const PxlPerElem uint64 = 10                                 // pixels per field element
@@ -39,6 +47,18 @@ const (
 	TagProv = 2
 	TagLink = 3 // used by photoproof for the per-edit link value
 )
+
+// Tile sponge: Poseidon2 with 16 state elements, 8 full and 57 partial rounds
+// (the parameters Gnark ships for this width).
+const (
+	spongeWidth         = 16
+	spongeRate          = spongeWidth - 1
+	spongeFullRounds    = 8
+	spongePartialRounds = 57
+)
+
+// First value of the capacity element: domain tag and input length.
+const spongeStart uint64 = TagTile | NbPxlElems<<8
 
 // Compile-time guard: P slots of 24 bits must fit in 240 bits (fails to compile if P > 10).
 const _ uint = 240 - 24*uint(P)
@@ -98,8 +118,25 @@ func PackProvenance(p [P]Provenance) fr.Element {
 	return pack24(values)
 }
 
+// Safe for concurrent use: holds only constants.
+var spongePerm = sync.OnceValue(func() *out_poseidon2.Permutation {
+	return out_poseidon2.NewPermutation(spongeWidth, spongeFullRounds, spongePartialRounds)
+})
+
+// Wide-sponge hash of a tile.
 func TileHash(t Tile) fr.Element {
-	return Hash(append([]fr.Element{fr.NewElement(TagTile)}, PackTile(t)...)...)
+	var state [spongeWidth]fr.Element
+	state[spongeRate] = fr.NewElement(spongeStart)
+	elems := PackTile(t)
+	for i := 0; i < len(elems); i += spongeRate {
+		for j := 0; j < spongeRate && i+j < len(elems); j++ {
+			state[j].Add(&state[j], &elems[i+j])
+		}
+		if err := spongePerm().Permutation(state[:]); err != nil {
+			panic(err) // only fails for a wrong state size
+		}
+	}
+	return state[0]
 }
 
 func ProvHash(p [P]Provenance) fr.Element {
@@ -109,9 +146,18 @@ func ProvHash(p [P]Provenance) fr.Element {
 // Leaves of an image's Merkle tree: tile hashes, then the provenance hash, then zeros.
 func Leaves(img Image) [NbLeaves]fr.Element {
 	var leaves [NbLeaves]fr.Element
-	for i := uint64(0); i < K; i++ {
-		leaves[i] = TileHash(img.Tiles[i])
+	var wg sync.WaitGroup
+	cpus := uint64(runtime.NumCPU())
+	for w := uint64(0); w < cpus; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := w; i < K; i += cpus {
+				leaves[i] = TileHash(img.Tiles[i])
+			}
+		}()
 	}
+	wg.Wait()
 	leaves[ProvLeaf] = ProvHash(img.Provenance)
 	return leaves
 }
@@ -207,16 +253,32 @@ func Fr_PackProvenance(api frontend.API, p *[P]Fr_Provenance) frontend.Variable 
 	return acc
 }
 
-// Hash of a tile. If checkRange, also asserts every channel is 8 bits.
-func Fr_TileHash(api frontend.API, t *Fr_Tile, checkRange bool) frontend.Variable {
-	channels := Fr_TileChannels(t)
-	if checkRange {
-		rc := rangecheck.New(api)
-		for _, c := range channels {
-			rc.Check(c, 8)
+// The tile's pixels as field elements, exactly like PackTile. Costs no constraints.
+// Does NOT check that channels are 8 bits: see Fr_Transformation.
+func Fr_PackTile(api frontend.API, t *Fr_Tile) []frontend.Variable {
+	return Fr_PackChannels(api, Fr_TileChannels(t))
+}
+
+// Hash of a packed tile (NbPxlElems elements). Equal to TileHash of the same tile.
+func Fr_TileHash(api frontend.API, packed []frontend.Variable) frontend.Variable {
+	perm, err := perm_poseidon2.NewPoseidon2FromParameters(api, spongeWidth, spongeFullRounds, spongePartialRounds)
+	if err != nil {
+		panic(err) // only fails for unsupported curves; BN254 is supported
+	}
+	state := make([]frontend.Variable, spongeWidth)
+	for j := range state {
+		state[j] = 0
+	}
+	state[spongeRate] = spongeStart
+	for i := 0; i < len(packed); i += spongeRate {
+		for j := 0; j < spongeRate && i+j < len(packed); j++ {
+			state[j] = api.Add(state[j], packed[i+j])
+		}
+		if err := perm.Permutation(state); err != nil {
+			panic(err)
 		}
 	}
-	return Fr_Hash(api, append([]frontend.Variable{TagTile}, Fr_PackChannels(api, channels)...)...)
+	return state[0]
 }
 
 // Hash of a provenance. Always asserts names are 8 bits and bounds 16 bits.
