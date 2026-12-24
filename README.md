@@ -90,7 +90,20 @@ The image size is a build tag (`image/size_*.go`): none for the small test image
 
 ## Results
 
-> The tables below were measured **before** the wide hash (Dec 2026). The current circuit has 247,850 constraints per 128×128 tile instead of 831,181, and a 61 MB proving key instead of 185 MB. On a 2-core cloud machine that made a tile proof about 3× faster with a third of the memory. Run `scripts/bench.sh` for this machine's numbers.
+### Current circuit (wide hash), 1152×1152 photo, 81 tiles of 128 px
+
+Same desktop as below (Ryzen 7 3700X, CPU only), contrast edit, December 2026. 247,850 constraints per tile, 61 MB proving key, 15 s setup.
+
+| Tiles at once | Before | Now | Speedup | Peak memory now |
+|---|---|---|---|---|
+| 1 | 4 min 12 s | 1 min 24 s | 3.0× | 1.1 GB |
+| 2 | 3 min 22 s | **1 min 2 s** | 3.3× | 1.4 GB |
+| 3 | 3 min 16 s | 59 s | 3.3× | 1.7 GB |
+| 4 | | 58 s | | 2.0 GB |
+
+Verifying the whole photo takes 0.24 s (before: 0.51 s). An untouched original is signed in 0.12 s and checked in 0.08 s, without a proof. Beyond 2 tiles at once the CPU is saturated.
+
+The tables below were measured **before** the wide hash.
 
 Groth16 on BN254. PhotoGnark measured on one desktop (AMD Ryzen 7 3700X, 8 cores / 16 threads, 32 GB RAM, CPU only). PhotoProof [1] figures are from its Table II (2016 hardware).
 
@@ -137,7 +150,7 @@ The GPU is about 2× faster than that machine's CPU. Witness solving and hashing
 | Packed provenance, contrast lookup table, packed comparisons (PC) | 1,396,286 | 8.4 s |
 | Poseidon2 instead of MiMC, newer Gnark (PC) | 923,229 | 3.1 s |
 | Tiles: no input range checks, plus Merkle paths and Link (PC) | 831,181 | 3.1 s |
-| Wide sponge for tiles, packed output without range checks | 247,850 | not yet measured on the PC |
+| Wide sponge for tiles, packed output without range checks | 247,850 | 1.0 s |
 
 These are indicative, not like-for-like:
 - PhotoProof's circuit also supports crop, flip, transpose and rotation, and uses recursive proofs (PCD); PhotoGnark currently has identity and contrast, without recursion.
