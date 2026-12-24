@@ -86,7 +86,7 @@ scripts/bench.sh              # all tests, then a timed 1080 px photo
 
 The image size is a build tag (`image/size_*.go`): none for the small test image, `-tags=photo1080`, `-tags=photo12mp`, or `-tags=gpu64` (1080 px as 64 px tiles). `scripts/bench.sh -h` lists its options; `ProveWorkers` (`PHOTOGNARK_WORKERS` in the benchmark) is the number of tiles proven at once.
 
-**GPU proving** (NVIDIA/CUDA only): build with `-tags=icicle`. See [docs/GPU.md](docs/GPU.md) for setting up a rented GPU machine.
+**GPU proving** (NVIDIA/CUDA only): build with `-tags=icicle`. **Experimental: it can crash at random with ICICLE v3.2.2, and was slower than a desktop CPU.** See [docs/GPU.md](docs/GPU.md) for setting up a rented GPU machine.
 
 ## Results
 
@@ -129,7 +129,7 @@ Groth16 on BN254. PhotoGnark measured on one desktop (AMD Ryzen 7 3700X, 8 cores
 
 Workers are tile proofs run at once. Beyond 2, the 8-core CPU is saturated. Memory stays around the size of one tile proof per worker, so a whole photo proves on an ordinary desktop.
 
-### GPU (NVIDIA A40, rented)
+### GPU (NVIDIA A40, rented), old circuit
 
 8 tiles of 64×64 on one Runpod machine (NVIDIA A40, 9 vCPUs), CPU and GPU builds of the same code:
 
@@ -140,7 +140,7 @@ Workers are tile proofs run at once. Beyond 2, the 8-core CPU is saturated. Memo
 
 The GPU is about 2× faster than that machine's CPU. Witness solving and hashing stay on the CPU, which limits the gain, and a second worker adds nothing. A 1080 px photo as 324 tiles of 64 px would take about 3.4 minutes on the A40, similar to the desktop CPU with 128 px tiles.
 
-128×128 tiles crash ICICLE v3.2.2's MSM kernel ("illegal memory access") on both an A40 and an RTX PRO 6000 Blackwell; 64×64 and smaller work. See [docs/GPU.md](docs/GPU.md).
+With the current circuit, one full 1080 px run with 128 px tiles took 1 min 12 s on the A40, slower than the desktop CPU (1 min 2 s), and the next run crashed inside ICICLE v3.2.2 ("illegal memory access"). See [docs/GPU.md](docs/GPU.md).
 
 ### How the 128×128 circuit got smaller
 
@@ -159,7 +159,7 @@ These are indicative, not like-for-like:
 ## Status and limitations
 
 - **No recursion yet.** Every proof starts from the signed original, so edits cannot be chained, and an editor needs the original image and its signature. Proof-carrying data (recursive proofs) is the next major step; it also makes provenance budgets meaningful across chains.
-- **Proving time:** a whole 1080 px photo takes minutes on one desktop CPU. Tiles are independent, so more machines divide that time. A GPU (Gnark's ICICLE backend, NVIDIA/CUDA only) gives about 2× per tile, but only up to 64 px tiles with ICICLE v3.2.2.
+- **Proving time:** a whole 1080 px photo takes about one minute on one desktop CPU. Tiles are independent, so more machines divide that time. The GPU backend (ICICLE v3.2.2, NVIDIA only) is neither faster than that nor reliable yet.
 - **Transformations:** only identity and contrast. Crop, flip, transpose and rotation remain.
 - **Security level:** BN254 gives roughly 100-bit security. BLS12-381 would be stronger.
 - **Trusted setup:** Groth16 needs a per-circuit setup. PLONK would allow a universal one.

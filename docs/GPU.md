@@ -9,7 +9,7 @@ Proofs from both verify with the same verifier.
 
 ## Lessons from the first attempt (Runpod, December 2026)
 
-- **Use tiles of 64×64 or smaller on the GPU.** With ICICLE v3.2.2 and CUDA 13.2, 128×128 tiles crash inside ICICLE's MSM kernel with `an illegal memory access was encountered` (`cuda_msm.cuh:1094` and `:906`) on both an RTX PRO 6000 Blackwell and an A40. The native libraries and the Go wrapper were the same version. 16, 32 and 64 px tiles prove and verify correctly. Worth reporting to Ingonyama/Gnark with those error lines.
+- **The GPU backend is not reliable with ICICLE v3.2.2: use the CPU for real work.** Proofs sometimes crash inside ICICLE's MSM kernel with `an illegal memory access was encountered` (`cuda_msm.cuh:1094` and `:906`, CUDA 13.2), which kills the whole program. Before the wide hash, 128 px tiles crashed on both an RTX PRO 6000 Blackwell and an A40, while 16, 32 and 64 px tiles passed. With the wide hash, 128 px tiles finished one full run on an A40 (243 proofs, all verified) and crashed in the next, with one tile at a time. Because the crash is intermittent, one good run proves little, including for 64 px. The cause is unknown. Worth reporting to Ingonyama/Gnark.
 - **A cheap, widely tested card is enough:** an A40 ($0.59/hr on Runpod) worked. Avoid single-GPU listings with fewer than 8 vCPUs: witness solving stays on the CPU.
 - **Build all four curves.** Gnark's GPU package links the libraries of every curve it supports (BN254, BLS12-377, BLS12-381, BW6-761), even though PhotoGnark only uses BN254. Building only BN254 fails at link time (`cannot find -licicle_field_bls12_377`).
 - **The build takes about 30 minutes** and goes quiet for minutes at "96%" while compiling the large GPU kernels. Run it with `nohup`, so a dropped browser terminal can't kill it.
@@ -18,14 +18,18 @@ Proofs from both verify with the same verifier.
 - **Containers run as root:** drop `sudo`. Each new terminal needs the `export` lines again.
 - **Billing runs while you wait.** Stop the pod as soon as the results are copied, and delete it when you are done.
 
-## Results so far (A40, 9 vCPUs, 64×64 tiles)
+## Results so far
 
-| | 1 worker | 2 workers |
-|---|---|---|
-| CPU build | 1.59 s per tile | 1.23 s per tile |
-| GPU build (`-tags=icicle`) | 0.62 s per tile | 0.63 s per tile |
+1080 px photo (1152×1152), current circuit, 81 tiles of 128 px, contrast edit:
 
-About 2× faster on the GPU; the CPU-side work (witness solving, hashing) limits the rest. The benchmark's `solve=` line shows how long that CPU part takes per tile.
+| Machine | Best time | Per tile | CPU part (solve) per tile |
+|---|---|---|---|
+| Desktop CPU (Ryzen 7 3700X), 2 tiles at once | **1 min 2 s** | 0.76 s | 0.18 s |
+| A40 pod, GPU, 2 tiles at once | 1 min 12 s | 0.89 s | 0.42 s |
+
+The GPU was slower than a desktop CPU. Solving always runs on the CPU and was slow on the pod. The pod reported 96 CPUs; limiting the program to 9 with `taskset -c 0-8` brought solving to 0.33 s, then that run crashed.
+
+Old circuit, 64 px tiles, A40 pod: CPU 1.23 s per tile, GPU 0.62 s.
 
 ## 1. Rent a machine
 
@@ -95,12 +99,12 @@ go test -tags=icicle ./... -count=1              # GPU build, small image: proof
 Save each run to a file, so crashes are readable:
 
 ```bash
-scripts/bench.sh -g -s photo1080 -w 1,2     # GPU, 128 px tiles: crashed before the wide hash, worth retrying
-scripts/bench.sh -g -s gpu64 -w 1,2         # GPU, 64 px tiles: the size known to work
+scripts/bench.sh -g -s photo1080 -w 1,2     # GPU, 128 px tiles: may crash
+scripts/bench.sh -g -s gpu64 -w 1,2         # GPU, 64 px tiles: no crash seen so far, few runs
 scripts/bench.sh -s photo1080 -w 1,2        # CPU of the same machine
 ```
 
-Why retry 128 px: since the wide hash, a 128 px tile has 247,850 constraints. That is the size class (2^18) of the old 64 px tiles, which worked. If it still crashes, use `gpu64`.
+Run each one several times before trusting it: the crash is intermittent. Retry when ICICLE has a release newer than v3.2.2 that Gnark supports.
 
 Compare the `RESULT` lines. The benchmark proves one tile first, so converting and uploading the proving key is not counted. With 2 workers, one tile's CPU work can overlap another tile's GPU work.
 
